@@ -72,6 +72,9 @@ export interface StreamContext {
   // ── 回调 ──
   setLastUsageText: (s: string) => void;
   saveActiveSession: (path: string) => Promise<void>;
+  /** 按 id 落盘单卷（卷名概括「落地即存」等旁路写面，2026-11-26）；能力位缺席 =
+   *  不存（降级不炸，卷名留在内存，等下一次 autosave）。 */
+  saveSessionById?: (sid: number) => Promise<void>;
   scheduleAutoSave: (path: string) => void;
   bumpPillBadge: () => void;
   animateBubbleIn: (el: HTMLElement, delay?: number) => void;
@@ -582,7 +585,18 @@ export function finishTurn(ctx: StreamContext): void {
   finishCurrentTurn(ctx);
   // 并发会话：自动命名跟着轮次所属卷走（ctx.sessionId），后台卷跑完
   // 只命名自己，不再误改活跃卷标题。
-  autoTitleSessionIfDefault(ctx.storeId, ctx.sessionId ?? undefined);
+  // 2026-11-26：概括的主力时机已提前到**发送那一拍**（chat-core 的 onStart）；
+  // 这里是**兜底**（首句为空的纯图轮 / 恢复卷的首轮）——题名通常晚于轮末 autosave
+  // 落地，故靠 onLanded 补一次单卷落盘，免「内存新名、盘上旧名」。
+  autoTitleSessionIfDefault(ctx.storeId, ctx.sessionId ?? undefined, {
+    onLanded: () => {
+      if (ctx.sessionId != null && ctx.saveSessionById) void ctx.saveSessionById(ctx.sessionId);
+      else {
+        const path = ctx.getProjectPath();
+        if (path) ctx.scheduleAutoSave(path);
+      }
+    },
+  });
   const pp = ctx.getProjectPath();
   if (pp) {
     ctx.scheduleAutoSave(pp);

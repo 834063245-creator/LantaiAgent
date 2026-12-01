@@ -32,6 +32,8 @@ import { useShellStore } from '../src/app/shell-store';
 import { getSessionStore } from '../src/state/session-store';
 import { volumeDisplayName } from '../src/state/volume-name';
 import * as Session from '../src/ui/chat-session';
+import { getChatStore } from '../src/ui/chat-store';
+import * as Stream from '../src/ui/chat-stream';
 import { bumpWorkspaceEpoch } from '../src/workspace-scope';
 import { ensureProductionChannelsBooted } from './helpers/composition-boot';
 
@@ -106,7 +108,7 @@ describe('卷名收口：一个字段（空 = 未命名），数字名只是显�
     expect(volumeDisplayName(sessions[0].label, sessions[0].id)).toBe(`案卷 ${sessions[0].id}`);
   });
 
-  it('首轮跑完：以首条来文命名该卷', async () => {
+  it('轮末兜底：以首条来文命名该卷', async () => {
     const panel = createPanel();
     await panel.createNewSession();
     const sid = Session.getSessions(panel.panelId)[0].id;
@@ -303,5 +305,157 @@ describe('卷名概括（B 批）：derived 名补一次模型概括', () => {
 
     expect(store.getState().sessions[0].label).toBe('派生名');
     expect(store.getState().sessions[0].labelSource).toBe('refined');
+  });
+});
+
+// ── 发送面即概括 + 落地即落盘（2026-11-26）──
+// 旧落点 = 整轮 loop 收尾（finishTurn）：工具调用多的一轮要等几分钟才改名。
+// 现在发送那一拍就发起（首句已在手，不必等它进 session），题名回包即写盘
+// （旁路调用晚于轮末 autosave，等不到「下一次保存」）。
+
+/** 发送面装配：真 ChatCore + 最小句柄（run 落一条来文；旁路调用由用例掌握）。
+ *  `pendingRun` = 让首轮挂在受控 promise 上——用例据此断言「整轮还没跑完」。 */
+function createSendPanel(
+  sideCall: () => Promise<{ text: string; maxTokens: number }>,
+  opts?: { pendingRun?: Array<() => void> },
+) {
+  const panel = new ChatCore();
+  panel.setProjectPath(WS);
+  const session: Array<{ role: string; content: string }> = [{ role: 'system', content: 'sys' }];
+  const handle = {
+    id: 'send-surface-agent',
+    getSession: () => session,
+    setSession: (msgs: Array<{ role: string; content: string }>) => {
+      session.length = 0;
+      session.push(...msgs);
+    },
+    setUiSessionId: vi.fn(),
+    dispose: vi.fn(),
+    cascadeAbort: vi.fn(),
+    run: async (_signal: AbortSignal, text: string) => {
+      session.push({ role: 'user', content: text });
+      if (opts?.pendingRun) await new Promise<void>((resolve) => opts.pendingRun!.push(resolve));
+    },
+    callSideLLM: vi.fn(sideCall),
+  };
+  panel.setAgentFactory(async () => handle as never);
+  return { panel, handle };
+}
+
+/** 给落盘写链（enqueue → save_volume）一拍。 */
+const tick = (ms = 30): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+describe('发送面即概括（2026-11-26）：不等到整轮 loop 收尾', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useShellStore.setState({ projectPath: '' });
+    H.kernelFs!.fs.files.clear();
+    H.kernelFs!.fs.dirs.clear();
+    H.kernelFs!.fs.writes.length = 0;
+    H.kernelFs!.fs.fail = {};
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('发送那一拍：整轮还挂着，概括已发起；回包即落名（不必等 loop 收尾）', async () => {
+    const side = deferredSideCall();
+    const sideCall = vi.fn(() => side.promise);
+    const pending: Array<() => void> = [];
+    const { panel } = createSendPanel(sideCall, { pendingRun: pending });
+    await panel.createNewSession();
+    getChatStore(panel.panelId).input.getState().setInputText('把卷名收口成一份真源');
+
+    const sending = panel.sendMessage();
+    await tick(40); // 首轮挂在受控 promise 上：这一拍整轮**还没跑完**
+
+    // 发送即派生（旧行为），且**同拍**已发起概括（发起即记账 refined）
+    const midTurn = Session.getSessions(panel.panelId)[0];
+    expect(midTurn.label).toBe('把卷名收口成一份真源');
+    expect(midTurn.labelSource).toBe('refined');
+    expect(sideCall).toHaveBeenCalledTimes(1);
+
+    side.resolve({ text: '卷名收口', maxTokens: 8192 });
+    await flush();
+    // 轮次仍挂着，题名已经落地——旧实现在这里还是 28 字派生名
+    expect(Session.getSessions(panel.panelId)[0].label).toBe('卷名收口');
+
+    pending[0]?.();
+    await sending;
+  });
+
+  it('题名落地即落盘：盘上不再停在派生名（不等下一次 autosave）', async () => {
+    const { panel } = createSendPanel(async () => ({ text: '模型题名', maxTokens: 8192 }));
+    await panel.createNewSession();
+    const sid = Session.getSessions(panel.panelId)[0].id;
+    getChatStore(panel.panelId).input.getState().setInputText('把卷名收口成一份真源');
+
+    await panel.sendMessage();
+    await tick();
+
+    const written = H.kernelFs!.fs.files.get(`${ROOT}/${sid}.json`);
+    expect(written, '题名落地后没有写盘——重启会退回派生名且不再概括').toBeTruthy();
+    expect((JSON.parse(written!) as { label?: string }).label).toBe('模型题名');
+  });
+
+  it('题名真的换了名字：onLanded 带着最终题名回调（调用方据此落盘）', async () => {
+    const panel = createPanel();
+    await panel.createNewSession();
+    const sid = Session.getSessions(panel.panelId)[0].id;
+    const side = deferredSideCall();
+    const onLanded = vi.fn();
+    agentSessionState.setAgent(panel.panelId, sid, {
+      getSession: () => [{ role: 'user', content: '把卷名收口成一份真源' }],
+      callSideLLM: () => side.promise,
+    } as never);
+
+    Session.autoTitleSessionIfDefault(panel.panelId, sid, { firstText: '把卷名收口成一份真源', onLanded });
+    side.resolve({ text: '卷名收口', maxTokens: 8192 });
+    await flush();
+
+    expect(onLanded).toHaveBeenCalledTimes(1);
+    expect(onLanded).toHaveBeenCalledWith('卷名收口');
+  });
+
+  it('轮末兜底：题名落地同样立即落盘（流上下文的按卷落盘接线）', async () => {
+    const { panel, handle } = createSendPanel(async () => ({ text: '模型题名', maxTokens: 8192 }));
+    await panel.createNewSession();
+    const sid = Session.getSessions(panel.panelId)[0].id;
+    // 兜底入口条件：卷名已派生、尚未概括（发送面没命名成功的卷）
+    getSessionStore(panel.panelId).getState().renameSession(sid, '派生占位', 'derived');
+    // 空卷不落盘（saveSessionById 判据）——补一条来文
+    handle.getSession().push({ role: 'user', content: '把卷名收口成一份真源' });
+
+    const ctx = (panel as unknown as { _streamCtxFor(s: number | null): Stream.StreamContext })._streamCtxFor(sid);
+    Stream.finishTurn(ctx);
+    await flush();
+    await tick();
+
+    const written = H.kernelFs!.fs.files.get(`${ROOT}/${sid}.json`);
+    expect(written, '轮末兜底的题名只留在内存——流上下文少接 saveSessionById').toBeTruthy();
+    expect((JSON.parse(written!) as { label?: string }).label).toBe('模型题名');
+  });
+
+  it('回包与派生名相同：不写、不回调（免版式抖动）', async () => {
+    const panel = createPanel();
+    await panel.createNewSession();
+    const sid = Session.getSessions(panel.panelId)[0].id;
+    const side = deferredSideCall();
+    const onLanded = vi.fn();
+    agentSessionState.setAgent(panel.panelId, sid, {
+      getSession: () => [{ role: 'user', content: '把卷名收口成一份真源' }],
+      callSideLLM: () => side.promise,
+    } as never);
+
+    Session.autoTitleSessionIfDefault(panel.panelId, sid, { firstText: '把卷名收口成一份真源', onLanded });
+    side.resolve({ text: '把卷名收口成一份真源', maxTokens: 8192 });
+    await flush();
+
+    expect(onLanded).not.toHaveBeenCalled();
+    expect(Session.getSessions(panel.panelId)[0].label).toBe('把卷名收口成一份真源');
   });
 });

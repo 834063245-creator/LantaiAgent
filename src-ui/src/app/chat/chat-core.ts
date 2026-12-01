@@ -41,7 +41,7 @@ import { useDockStore } from '../../state/dock-store';
 import { draftInputKey, useDraftSheetStore } from '../../state/draft-sheet-store';
 import { showToast, TOAST_LONG_HOLD_MS } from '../../state/toast-store';
 import { bumpTurnDone } from '../../state/turn-done-store';
-import { deriveVolumeLabel, isUnnamedVolumeLabel, volumeDisplayName } from '../../state/volume-name';
+import { volumeDisplayName } from '../../state/volume-name';
 import { useWorkspaceSwitchStore } from '../../state/workspace-switch-store';
 import { useAgentPanelStore } from '../../ui/agent-panel-store';
 import * as Session from '../../ui/chat-session';
@@ -709,6 +709,10 @@ export class ChatCore {
         // StreamContext 契约是 Promise<void>（冻结文件 chat-stream）——落盘结果
         // 在退出 flush 面单独消费，此处吞掉返回值保持形状。
         await this.saveActiveSession(p);
+      },
+      // 卷名概括落地即存（2026-11-26）：按**轮次所属卷**落盘，后台卷不被漏掉。
+      saveSessionById: async (sid) => {
+        await this.saveSessionById(sid);
       },
       scheduleAutoSave: (p) => Session.scheduleAutoSave(this._sessionCtx(), p),
       bumpPillBadge: () => {
@@ -1596,17 +1600,20 @@ export class ChatCore {
       bubbleFiles: filesSnapshot.length > 0 ? filesSnapshot : undefined,
       bubbleImages: imagesSnapshot.length > 0 ? imagesSnapshot : undefined,
       onStart: () => {
-        // 首条来文即命名（未命名卷）：判据与派生都走 state/volume-name 的**同一把尺子**
-        // （与轮末 autoTitleSessionIfDefault 同规）。旧实现自带一套——只认「会话 」前缀
-        // （术语换代后对新卷恒不命中）、27 字截断（与轮末的 28 字不一致）——是收口前
-        // 的第三个命名写者，已拆。
-        if (Session.getActiveIdx(this.panelId) >= 0) {
-          const session = Session.getSessions(this.panelId)[Session.getActiveIdx(this.panelId)];
-          if (session && isUnnamedVolumeLabel(session.label)) {
-            const name = deriveVolumeLabel(text);
-            // 来源 = derived：发送时的自动名可被后续自动概括覆盖（C 批判据）。
-            if (name) getChatStore(this.panelId).sess.getState().renameSession(session.id, name, 'derived');
-          }
+        // 首条来文即命名（未命名卷）：判据/派生/模型概括全走 autoTitleSessionIfDefault
+        // 一处（state/volume-name 是卷名的唯一真源；旧实现自带 27 字截断的第三个命名
+        // 写者已拆）。⚡ 2026-11-26：**概括也在这同一拍发起**——它只依赖首句文本，
+        // 发送面已经在手，不必等整轮 loop 收尾（工具多的一轮要等几分钟才改名）。
+        // 题名落地即落盘（onLanded）：旁路调用晚于轮末 autosave，等不到下一次保存。
+        const st = getChatStore(this.panelId).sess.getState();
+        const active = st.sessions[st.activeIdx];
+        if (active) {
+          Session.autoTitleSessionIfDefault(this.panelId, active.id, {
+            firstText: text,
+            onLanded: () => {
+              void this.saveSessionById(active.id);
+            },
+          });
         }
 
         // 若当前在浮动输入栏中，发送前先唤起完整面板（纸视图打开时除外——纸是输入面）
