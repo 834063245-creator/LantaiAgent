@@ -125,11 +125,19 @@ const DEBT: Record<string, number> = {
    * 根之下仍过滤 / glob 同语义）。用例内联在本模块是本仓 Rust 惯例（confined_fs
    * 的测试一直同文件）；要拆成 tests 模块得先把它改成目录模块（confined_fs/mod.rs），
    * 属另一批的活，不为了省档位在本批动结构。 */
-  'src-tauri/src/confined_fs.rs': 1400, // 现 1363
+  /* 2026-12-01 跨档（1400 → 1500，现 1442）：a01758e4（11-25「删除链接型技能目录只摘
+   * 链接」）把 junction 的选型判据（先读 link 元数据、再判类型）与三条 e2e 用例长在
+   * 本模块；用例仍照本仓 Rust 惯例内联（要拆 tests 模块得先把 confined_fs 改成目录模块
+   * confined_fs/mod.rs），属另一批结构活，不为了 42 行在本批动。 */
+  'src-tauri/src/confined_fs.rs': 1500, // 现 1442
   'engine/src/analysis/explore.rs': 1300, // 现 1225
   // 架阁底座 B1（entity-shelf-plan §5.1）：card_* 五命令分派 + shape 登记跨了 1300 档
   // ⇒ 抬到 1400（实测 1312；跨档 = 一次显式决策，本行为该决策记录）。
   'src-tauri/src/rpc.rs': 1400, // 现 1312
+  /* 2026-12-01 补登记（a01758e4「删除链接型技能目录只摘链接」把 junction 的类型判定与
+   * 用例长在这里，实测 1210；此前在 1000 之下，该批未同 commit 换档 ⇒ 主分支门禁红）。
+   * 登记的是现状不是许可：下一次动这个文件优先把 link 判定抽成兄弟模块再销账。 */
+  'src-tauri/src/sandbox.rs': 1300, // 现 1210
   'src-tauri/src/agent_isolation.rs': 1300, // 现 1223
   'engine/src/plugins/mod.rs': 1200, // 现 1137（2026-11-15 补登记：一直超 LIMIT，此前账外）
   // 架阁底座 B1：卡片库 5 条契约 + 5 条 result schema 跨了 1200 档 ⇒ 抬到 1300（实测 1219）。
