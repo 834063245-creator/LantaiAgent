@@ -62,7 +62,13 @@ fn capability_command_modules_are_frozen() {
         "providers",
         "pty_cap",
         "search_cap",
+        // 2026-12-02 补录（文卷 v79 批发现的 HEAD 红：三个 UIA 能力模块早已在
+        // commands/mod.rs 里，基线自加批起没跟上——按本测试自有程序「基线补录 +
+        // commit 标注」执行，非新授权，也不改任何权限面）。
+        "uia_batch",
         "uia_cap",
+        "uia_cap_at",
+        "uia_shot_attach",
         "web_cap",
         "workspace",
     ];

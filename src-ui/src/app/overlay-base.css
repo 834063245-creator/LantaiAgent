@@ -101,6 +101,21 @@
 .cd-body strong {
   color: var(--fail);
 }
+.cd-extra {
+  margin: -6px 0 16px;
+  font-size: var(--fs-caption);
+  color: var(--ink-2);
+  font-family: var(--f-song);
+}
+.cd-extra label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.cd-extra input[type="checkbox"] {
+  accent-color: var(--seal-deep);
+}
 .cd-actions {
   display: flex;
   justify-content: flex-end;

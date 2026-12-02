@@ -738,6 +738,119 @@ kbd {
   border-left: 1px solid var(--line);
 }
 
+/* ── 只读媒体（图片 / PDF）：与编辑器、预览互斥，同一块 doc-area 里换壳 ── */
+.media-host {
+  display: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  background: var(--paper);
+}
+
+#app[data-view="media"] .media-host {
+  display: flex;
+}
+
+#app[data-view="media"] .editor-host,
+#app[data-view="media"] .preview-host {
+  display: none;
+}
+
+.media-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+.media-zoom {
+  display: flex;
+  gap: 6px;
+}
+
+.media-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  padding: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.media-body.pdf {
+  padding: 0;
+}
+
+.media-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  /* auto 边距：小于容器就居中；超出容器时自动归零，从左上起始可滚 */
+  margin: auto;
+}
+
+.media-frame.fit {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+}
+
+.media-frame img {
+  display: block;
+  box-shadow: var(--shadow);
+}
+
+.media-frame.fit img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  box-shadow: none;
+}
+
+.media-frame.pdf {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  margin: 0;
+  align-items: stretch;
+}
+
+.media-frame.pdf iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--paper-deep);
+}
+
+.media-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+.media-foot[hidden] {
+  display: none;
+}
+
 /* 代码 / 文本：Markdown 的大纲列与分栏按钮没有意义，收掉换全宽编辑。 */
 #app[data-code="on"] .outline,
 #app[data-code="on"] .outline-resizer {
@@ -1534,6 +1647,12 @@ kbd {
 .toast.err {
   background: var(--danger);
   color: #fff4ef;
+}
+
+/* 警告：写入成功但留底失败这类「不算错、但必须看见」的回执 */
+.toast.warning {
+  background: var(--warn);
+  color: #fbf3e3;
 }
 
 @keyframes toast-in {

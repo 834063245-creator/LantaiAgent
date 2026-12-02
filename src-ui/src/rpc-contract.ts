@@ -24,9 +24,9 @@
 //   用 typedJsonRpc（形状校验在 schema 表）。
 
 import { z } from 'zod';
-
 // biome-ignore lint/style/noRestrictedImports: 唯二受权的裸 rpc/listen 出口之一（另一个是 tool.ts 的 agentInvoke 动态分发豁免）
 import { listen, rpc } from './bridge';
+import { bumpWorkspaceFsMutation, type WorkspaceFsMutationKind } from './state/workspace-fs-store';
 
 // ─────────────────────────────────────────────────────────────
 // 方法契约
@@ -214,6 +214,7 @@ export interface RpcContract {
   // resolve_*_dispatch 闸 / UI 只解析）。编排（缺省/输出格式）归 TS。
   // stat（P2）：只给 {path,size,is_dir}——查看器面据此**在读取前**拦超限档
   // （此前只能整份读回来再判，大文件会把 payload 推进 IPC）。
+  // v79 起 stat 多回 `mtime`（epoch 毫秒；取不到 = 0）——文卷 `ws.stat` 用它拼 `rev`。
   // open_with_system（P2 · B5）：交系统默认程序打开（ShellExecuteW）；**只开用户
   // 通道**（is_agent=true 口内即拒）。
   fs_cap: {
@@ -256,7 +257,7 @@ export interface RpcContract {
       is_agent?: boolean;
       agent_id?: string | null;
     };
-    result: string; // JSON — read={path,content} / read_base64={path,base64} / list|list_flat={entries} / glob={pattern,count,truncated,results} / stat={path,size,is_dir} / open_with_system={path} / memory_batch=Record<path,content|null> / 写类（write|write_base64|create_dir|rename|delete）={path}
+    result: string; // JSON — read={path,content} / read_base64={path,base64} / list|list_flat={entries} / glob={pattern,count,truncated,results} / stat={path,size,is_dir,mtime} / open_with_system={path} / memory_batch=Record<path,content|null> / 写类（write|write_base64|create_dir|rename|delete）={path}
   };
 
   // ── 能力口（R3-c，kernel-capability-c3-design.md §8）──────────
@@ -836,9 +837,36 @@ export const dirEntryArraySchema = z.array(dirEntrySchema);
 // 守卫；② 出口分类漏登记被「慢路径照常工作」掩盖——engine_bundled_info
 // 假阳性 8 天即此）。
 
-/** fs_cap 能力口直呼。is_agent=false = 用户路径。 */
-function fsCapCall(params: RpcParamsOf<'fs_cap'>): Promise<unknown> {
-  return typedRpc('fs_cap', params);
+/** fs_cap 写类动作 → 工作区变更种类（v79：文卷树/开着的文档靠它知道「有人在动盘」）。 */
+const FS_MUTATION_KINDS: Partial<Record<RpcParamsOf<'fs_cap'>['action'], WorkspaceFsMutationKind>> = {
+  write: 'write',
+  write_base64: 'write',
+  append: 'append',
+  truncate: 'truncate',
+  create_dir: 'create',
+  delete: 'delete',
+  rename: 'rename',
+};
+
+/** fs_cap 能力口直呼。is_agent=false = 用户路径。
+ *
+ *  v79：写类动作成功后向 `workspace-fs-store` 报一次变更（Agent 工具 / 文卷保存 /
+ *  宿主自身写都走这一条口）。**只报成功**——失败调用不改盘，报变更会让窗白刷。
+ *  无路径的调用（read/list/stat）不报；路径是相对串时窗侧围栏自然不命中（不影响正确性）。 */
+async function fsCapCall(params: RpcParamsOf<'fs_cap'>): Promise<unknown> {
+  const raw = await typedRpc('fs_cap', params);
+  const kind = FS_MUTATION_KINDS[params.action];
+  if (kind) {
+    const path = params.action === 'rename' ? (params.to ?? '') : (params.file_path ?? params.path ?? '');
+    if (path) {
+      bumpWorkspaceFsMutation({
+        path,
+        kind,
+        ...(kind === 'rename' && params.from ? { from: params.from } : {}),
+      });
+    }
+  }
+  return raw;
 }
 
 /** fs_cap read 统一：缺省原文（line_numbers=false）；opts.lineNumbers=true →
@@ -922,6 +950,31 @@ export async function kernelCreateDirectory(path: string): Promise<string> {
 /** 删除文件或目录树（不可逆）。 */
 export async function kernelDeleteFile(path: string): Promise<string> {
   const raw = await fsCapCall({ action: 'delete', path, is_agent: false });
+  return fsCapPathOf(raw);
+}
+
+/** 文件元信息（fs_cap stat）：`{size, is_dir, mtime}`；mtime 是 epoch 毫秒
+ *  （取不到 = 0，调用方不得当成「刚改过」）。v79 起文卷 `ws.stat` 用它拼 `rev`。 */
+export async function kernelStatFile(filePath: string): Promise<{ size: number; isDir: boolean; mtime: number }> {
+  const raw = await fsCapCall({ action: 'stat', file_path: filePath, is_agent: false });
+  if (raw !== null && typeof raw === 'object') {
+    const v = raw as { size?: unknown; is_dir?: unknown; mtime?: unknown };
+    if (typeof v.size === 'number' && typeof v.is_dir === 'boolean') {
+      return {
+        size: v.size,
+        isDir: v.is_dir,
+        mtime: typeof v.mtime === 'number' ? v.mtime : 0,
+      };
+    }
+  }
+  throw new Error('fs_cap stat: 返回形状违反契约（期待 {size, is_dir, mtime}）');
+}
+
+/** 交系统默认程序打开（fs_cap open_with_system → ShellExecuteW）。只开用户通道；
+ *  返回解析后的真实路径。v79 起是文卷「非文本文件」的出口（图片/PDF/Office 不再
+ *  只弹一句「请走系统程序」）。 */
+export async function kernelOpenWithSystem(filePath: string): Promise<string> {
+  const raw = await fsCapCall({ action: 'open_with_system', file_path: filePath, is_agent: false });
   return fsCapPathOf(raw);
 }
 

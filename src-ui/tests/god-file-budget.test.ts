@@ -141,7 +141,11 @@ const DEBT: Record<string, number> = {
   'src-tauri/src/agent_isolation.rs': 1300, // 现 1223
   'engine/src/plugins/mod.rs': 1200, // 现 1137（2026-11-15 补登记：一直超 LIMIT，此前账外）
   // 架阁底座 B1：卡片库 5 条契约 + 5 条 result schema 跨了 1200 档 ⇒ 抬到 1300（实测 1219）。
-  'src-ui/src/rpc-contract.ts': 1300, // 现 1219
+  // 2026-12-02 跨档（1300 → 1400）：文卷 v79 在 rpc-contract 里加了两件不该外移的东西——
+  // fs_cap 写类动作的**变更信号**（只能在唯一的 fsCapCall 出口挂）与 stat/open_with_system
+  // 的**形状校验封装**（依赖同文件的私有 fsCapPathOf）。拆出去要先把私有出口变成公开 API，
+  // 反而扩大契约面；现 1328。
+  'src-ui/src/rpc-contract.ts': 1400,
   'src-ui/src/workspace.ts': 1200, // 现 1164
   'src-ui/src/paper/tool-present.ts': 1200, // 现 1100
   'src-tauri/src/permissions/mod.rs': 1200, // 现 1120

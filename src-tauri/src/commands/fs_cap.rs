@@ -108,6 +108,8 @@ pub(crate) async fn fs_cap(
             Ok(json!({ "path": fp, "base64": b64 }))
         }
         // 尺寸预检（P2）：只 stat，不读字节——宿主据此在读取前拦超限档
+        // mtime（v79）：文卷 `ws.stat` 用它拼 `rev`（size:mtime），不读全文即知外部是否改过；
+        // 取不到时间戳回 0（= 「未知」判据，调用方不得当成「刚改过」）。
         "stat" => {
             let fp = file_path
                 .or(path)
@@ -116,10 +118,17 @@ pub(crate) async fn fs_cap(
                 crate::utils::resolve_read_dispatch(&fp, is_agent, agent_id.as_deref(), state, app)
                     .await?;
             let meta = std::fs::metadata(&real).map_err(|e| format!("stat 失败 {}: {}", fp, e))?;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
             Ok(json!({
                 "path": real.to_string_lossy(),
                 "size": meta.len(),
                 "is_dir": meta.is_dir(),
+                "mtime": mtime,
             }))
         }
         // 用系统默认程序打开（P2 · B5）：用户通道专用（agent 侧走 fs/office 域工具）

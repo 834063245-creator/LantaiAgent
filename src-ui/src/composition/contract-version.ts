@@ -22,9 +22,20 @@
 // 不静默漂移；这是刻意取舍不是缺陷。
 
 /** 开放面契约当前版本（变更即 +1，历史见 open-surface-contract.md 变更记录）。 */
-export const OPEN_SURFACE_CONTRACT_VERSION = 78;
+export const OPEN_SURFACE_CONTRACT_VERSION = 79;
 
 /** 契约面载体文件（相对 src-ui/；fingerprint 生成器与 guard 消费同一份）。
+ *  v79（2026-12-02）**文卷「写租约 + 活树 + 非文本出口」**：
+ *  `doc.save` 增写租约——用户在宿主确认面勾「信任本窗编辑此文件」后，本窗对该路径
+ *  直写（写前快照到 `.lantai/doc-history/`，关窗/换根失效），回执 `{status:'saved'}`；
+ *  未勾选逐字不变（仍是 `pending-review` + `doc-saved`/`doc-rejected`）。插件**没有**
+ *  申请租约的通道，租约只能由用户勾选产生。
+ *  桥面加 `ws.stat`（size/mtime/rev）、`ws.asset`（图片/PDF → data URL，8 MiB 闸）、
+ *  `ws.openExternal` / `doc.openExternal`（交系统默认程序打开）；事件面加
+ *  `tree-changed`（根内写/删/改名）与 `doc-changed`（持有令牌的文件被外部改）。
+ *  同版 `fs_cap stat` 补 `mtime`（epoch 毫秒；取不到回 0）。
+ *  纯增量：不声明 `app.workspace` / `app.documents` 仍是 kill switch；旧窗行为不变。
+ *  守护 `tests/plugin-document-lease.test.ts` + `tests/plugin-workspace-files.test.ts`。
  *  v78（2026-11-23）**工作区文件面收尾（P1c）：`ws.search` + `doc.follow` + `doc.asset`**：
  *  `ws.search` 只收根令牌 + query/mode/limit（name 递归过滤 / content 走 `search_cap`），
  *  命中只回根内相对路径；`doc.follow` / `doc.asset` 按**当前文档目录**解析相对引用

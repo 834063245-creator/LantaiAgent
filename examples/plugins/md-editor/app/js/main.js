@@ -12,12 +12,17 @@
 // 关键语义（与宿主文档通道对齐）：
 //   · 宿主文档一次只有一枚令牌（宿主 v1 一窗一文档）；换页时旧令牌失效，
 //     旧标签保留正文但标记 stale，保存按钮关闭——不假装还能写。
-//   · 自家文档（卷库）直接 fs.write；宿主文档保存走 doc.save 改稿单。
+//   · 自家文档（卷库）直接 fs.write；宿主文档保存走 doc.save 改稿单，用户勾过
+//     「信任本窗编辑此文件」后同一窗口内走租约直写（回执 leased、无 reviewId）。
 //   · 每次改动先落草稿（drafts/），Ctrl+S 才是「定稿」；关窗不丢正文。
+//   · v79 起工作区是「活的」：树听 tree-changed 只重列变更所在目录；开着的文档听
+//     doc-changed——干净就静默换正文，有未保存改动只出横幅，绝不替用户覆盖。
+//   · 非文本（图片/PDF）开只读媒体标签；其余非文本交系统默认程序（ws/doc.openExternal）。
 
 import { createBridge } from './bridge.js';
 import { mountEditor, renderMarkdown } from './editor.js';
 import {
+  assetKindOf,
   basename,
   countText,
   dirname,
@@ -42,6 +47,10 @@ const PREVIEW_LIMIT = 320_000;
 const CODE_LIMIT = 1_500_000;
 const MAX_TABS = 16;
 const MAX_RECENT = 30;
+/** 树变更合并窗口：同一目录 200ms 内的多次事件只重列一次（Agent 一轮常连写几份）。 */
+const TREE_RELOAD_MS = 200;
+/** 写前快照失败的提示要走满 5s：它是「写了但没留底」的警告，一闪而过等于没说。 */
+const SNAPSHOT_WARN_MS = 5_000;
 /** 工作区树默认不展开的构建/依赖目录（宿主 list_flat 只跳 VCS，不跳这些）。 */
 const HIDDEN_WORKSPACE_DIRS = new Set([
   'node_modules',
@@ -78,6 +87,10 @@ const el = {
   bannerActions: $('banner-actions'),
   editorHost: $('editor-host'),
   previewHost: $('preview-host'),
+  mediaHost: $('media-host'),
+  mediaBar: $('media-bar'),
+  mediaBody: $('media-body'),
+  mediaFoot: $('media-foot'),
   emptyHint: $('empty-hint'),
   emptyNew: $('empty-new'),
   emptyPalette: $('empty-palette'),
@@ -108,6 +121,8 @@ const bridge = createBridge();
 let editor = null;
 /** 宿主连点两份文件时串行开稿——并发读会让「谁是新令牌」难判。 */
 let hostOpenChain = Promise.resolve();
+/** 目录 → 合并后的重列函数（按目录各持一个 debounce：连写同一目录只刷一次，别的目录不受牵连）。 */
+const dirReloaders = new Map();
 
 const state = {
   bridgeReady: false,
@@ -155,6 +170,11 @@ const state = {
   countTimer: 0,
   stateTimer: 0,
   draftTimers: new Map(),
+  /** 媒体面板当前渲染的 { tabId, dataUrl }——重绘时据此跳过 DOM 重建（PDF iframe 会重载）。 */
+  mediaRendered: null,
+  /** 快照失败提示去重（doc-saved 事件与 doc.save 回执会各报一次同一次写入）。 */
+  lastSnapshotWarn: '',
+  lastSnapshotWarnAt: 0,
   lastCheckAt: 0,
   lastWriteAt: 0,
 };
@@ -189,6 +209,8 @@ function viewHasPreview(tab) {
 
 function viewHasEditor(tab) {
   if (!tab) return false;
+  // 媒体标签没有可编辑正文（只读预览），别把空文档塞进编辑器装成「可编辑」。
+  if (tab.media) return false;
   if (tab.docKind !== 'markdown') return true;
   return tab.view === 'edit' || tab.view === 'split';
 }
@@ -227,7 +249,17 @@ function escapeHtml(value) {
 
 /* ── 标签模型 ── */
 
-function makeTab({ kind, path, name, text, view, docToken = null, docKind = 'markdown', language = 'markdown' }) {
+function makeTab({
+  kind,
+  path,
+  name,
+  text,
+  view,
+  docToken = null,
+  docKind = 'markdown',
+  language = 'markdown',
+  media = null,
+}) {
   return {
     id: `${kind}:${path}`,
     kind,
@@ -240,6 +272,8 @@ function makeTab({ kind, path, name, text, view, docToken = null, docKind = 'mar
     view: view || (kind === 'host' ? 'read' : 'edit'),
     docKind,
     language,
+    /** 只读媒体标签（docKind === 'media'）：{ kind:'image'|'pdf', dataUrl, mime, zoom }。 */
+    media,
     scroll: 0,
     cursor: { line: 1, col: 1 },
     docToken,
@@ -303,7 +337,8 @@ function activateTab(id, { focus = false } = {}) {
     showBanner('已恢复上次未保存的草稿。Ctrl/Cmd+S 才会写回磁盘。', [
       { label: '知道了', run: clearBanner },
     ]);
-  } else if (tab.stale) {
+  } else if (tab.stale && !tab.media) {
+    // 媒体标签没有令牌概念：换根时虽然也被标 stale，但只读预览照样能看，不该弹这句。
     showBanner('这份宿主文档的令牌已被另一份替换——正文还在，保存已关闭。需要保留就复制正文另存。', [
       { label: '知道了', run: clearBanner },
     ]);
@@ -444,6 +479,7 @@ async function onWorkspaceOpen(payload) {
       loading: false,
       children: [],
       error: '',
+      reloadAgain: false,
     });
     if (state.side === 'files') state.side = 'workspace';
   }
@@ -456,7 +492,13 @@ async function loadWorkspaceDir(relPath) {
   const rootToken = state.workspace.rootToken;
   if (!rootToken) return;
   const node = workspaceNode(relPath);
-  if (!node || node.loading) return;
+  if (!node) return;
+  if (node.loading) {
+    // 正在列这一层时又收到变更：记一笔，等本次收尾再列一次——并发列目录会让
+    // 「后回来的旧结果」盖掉新结果，直接丢弃又会漏掉刚发生的增删。
+    node.reloadAgain = true;
+    return;
+  }
   node.loading = true;
   node.error = '';
   if (relPath === '') state.workspace.error = '';
@@ -482,6 +524,7 @@ async function loadWorkspaceDir(relPath) {
           loading: false,
           children: [],
           error: '',
+          reloadAgain: false,
         };
         state.workspace.nodes.set(childRel, child);
       } else {
@@ -502,6 +545,31 @@ async function loadWorkspaceDir(relPath) {
   }
   if (state.side === 'workspace') renderSidebar();
   renderSideFoot();
+  if (node.reloadAgain) {
+    node.reloadAgain = false;
+    void loadWorkspaceDir(relPath);
+  }
+}
+
+/**
+ * 树变更（宿主 v79 `tree-changed`）→ 只重列变更所在的**目录**。
+ * 不整棵树重列：工作区可能很宽，一次 Agent 写盘就把所有展开目录全刷一遍既慢又
+ * 会把用户滚动位置晃掉；目录没加载过就没有陈旧内容，干脆不管。
+ */
+function onTreeChanged(payload) {
+  const relPath = String(payload?.relPath ?? '');
+  const dir = relPath ? dirname(relPath) : '';
+  const node = workspaceNode(dir);
+  if (!node?.loaded) return;
+  let reload = dirReloaders.get(dir);
+  if (!reload) {
+    reload = debounce(() => {
+      dirReloaders.delete(dir);
+      void loadWorkspaceDir(dir);
+    }, TREE_RELOAD_MS);
+    dirReloaders.set(dir, reload);
+  }
+  reload();
 }
 
 function toggleWorkspaceDir(relPath) {
@@ -556,7 +624,10 @@ async function openWorkspaceFile(relPath, { line = 0 } = {}) {
   }
   const info = docKindOf(relPath);
   if (!info) {
-    showToast('这份文件不是可打开的文本 / 代码格式（二进制请走系统程序）', 'info', 4200);
+    // 非文本：图片/PDF 在窗里只读预览，其余交系统默认程序——不再只弹一句「请走系统程序」。
+    const asset = assetKindOf(relPath);
+    if (asset) await openWorkspaceMedia(relPath, asset);
+    else await openExternalInWorkspace(relPath);
     return;
   }
   const existing = state.tabs.find((tab) => tab.kind === 'host' && tab.workspace && tab.path === relPath);
@@ -596,6 +667,70 @@ async function openWorkspaceFile(relPath, { line = 0 } = {}) {
     if (line > 0) jumpToDocLine(tab, line);
   } catch (error) {
     showToast(`打开失败：${error.message}`, 'err', 4200);
+  }
+}
+
+/** 工作区里的图片 / PDF：ws.asset 读成 data URL，开只读媒体标签（无令牌、无草稿、无保存）。 */
+async function openWorkspaceMedia(relPath, kind) {
+  const rootToken = state.workspace.rootToken;
+  if (!rootToken) return;
+  const existing = state.tabs.find((tab) => tab.kind === 'host' && tab.workspace && tab.path === relPath);
+  if (existing) {
+    activateTab(existing.id, { focus: true });
+    return;
+  }
+  try {
+    const raw = await bridge.call('ws.asset', { rootToken, relPath });
+    const dataUrl = typeof raw?.dataUrl === 'string' ? raw.dataUrl : '';
+    if (!dataUrl) {
+      showToast('宿主没有回资产内容，无法预览', 'err', 4200);
+      return;
+    }
+    const tab = makeTab({
+      kind: 'host',
+      path: relPath,
+      name: basename(relPath),
+      text: '',
+      view: 'read',
+      docKind: 'media',
+      language: 'plain',
+      media: { kind, dataUrl, mime: String(raw?.mime || ''), zoom: 'fit' },
+    });
+    tab.workspace = true;
+    tab.rootToken = rootToken;
+    addTab(tab, { activate: true });
+    touchRecent({ kind: 'workspace', path: relPath, name: tab.name });
+  } catch (error) {
+    showToast(`预览失败：${error.message}`, 'err', 4600);
+  }
+}
+
+/** 其它非文本（Office / 压缩 / 可执行 / 未知）：窗里没有预览，交系统默认程序。 */
+async function openExternalInWorkspace(relPath) {
+  const rootToken = state.workspace.rootToken;
+  if (!rootToken) return;
+  try {
+    await bridge.call('ws.openExternal', { rootToken, relPath });
+    showToast(`已交给系统程序打开：${basename(relPath)}`, 'ok', 3000);
+  } catch (error) {
+    showToast(`交系统程序打开失败：${error.message}`, 'err', 4600);
+  }
+}
+
+/** 媒体标签的「用系统程序打开」：工作区文件走 ws.openExternal，宿主文档走 doc.openExternal。 */
+async function openExternalForTab(tab) {
+  try {
+    if (tab.kind === 'host' && tab.workspace && tab.rootToken) {
+      await bridge.call('ws.openExternal', { rootToken: tab.rootToken, relPath: tab.path });
+    } else if (tab.kind === 'host' && tab.docToken) {
+      await bridge.call('doc.openExternal', { docToken: tab.docToken });
+    } else {
+      showToast('这份文件没有可用的宿主打开通道', 'err', 3600);
+      return;
+    }
+    showToast(`已交给系统程序打开：${tab.name}`, 'ok', 3000);
+  } catch (error) {
+    showToast(`交系统程序打开失败：${error.message}`, 'err', 4600);
   }
 }
 
@@ -659,6 +794,17 @@ async function openLocal(path, { activate = true, view = 'edit', silent = false 
   return tab;
 }
 
+/** 宿主文档的非文本面：`doc.asset` 只解「相对当前文档目录」的引用，没有按绝对路径
+ *  读资产的桥方法，所以图片/PDF 也拼不出 data URL——一律交系统默认程序打开。 */
+async function openHostExternal(docToken, path) {
+  try {
+    await bridge.call('doc.openExternal', { docToken });
+    showToast(`已交给系统程序打开：${basename(path)}`, 'ok', 3000);
+  } catch (error) {
+    showToast(`交系统程序打开失败：${error.message}`, 'err', 4600);
+  }
+}
+
 async function openHostDocument(payload) {
   const docToken = String(payload?.docToken ?? '');
   const path = String(payload?.path ?? '');
@@ -667,7 +813,7 @@ async function openHostDocument(payload) {
   if (existing) {
     const info = docKindOf(path);
     if (!info) {
-      showToast('这份文件不是可打开的文本 / 代码格式（二进制请走系统程序）', 'info', 4200);
+      await openHostExternal(docToken, path);
       return;
     }
     existing.docToken = docToken;
@@ -696,6 +842,11 @@ async function openHostDocument(payload) {
     touchRecent({ kind: 'host', path, name: existing.name });
     return;
   }
+  // 非文本先分流：doc.read 会把二进制当文本读进来，读了也没用。
+  if (!docKindOf(path)) {
+    await openHostExternal(docToken, path);
+    return;
+  }
   let text = '';
   let realPath = path;
   let rev = null;
@@ -710,7 +861,7 @@ async function openHostDocument(payload) {
   }
   const info = docKindOf(realPath);
   if (!info) {
-    showToast('这份文件不是可打开的文本 / 代码格式（二进制请走系统程序）', 'info', 4200);
+    await openHostExternal(docToken, realPath);
     return;
   }
   if (info.kind !== 'markdown' && text.length > CODE_LIMIT) {
@@ -742,6 +893,10 @@ async function openHostDocument(payload) {
 async function reloadActive() {
   const tab = activeTab();
   if (!tab) return;
+  if (tab.media) {
+    showToast('只读预览没有「重新载入」——关掉标签再点一次即可', 'info', 3200);
+    return;
+  }
   if (tab.dirty && !window.confirm('放弃未保存改动，从磁盘重新载入？')) return;
   try {
     const raw =
@@ -765,11 +920,94 @@ async function reloadActive() {
   }
 }
 
+/**
+ * 把宿主刚读到的磁盘版本盖到标签上（外部变更唯一的落点）。
+ * ws.read 会顺带签发新文档令牌——旧令牌照常可用，但保存要用最新 rev 判冲突，
+ * 所以 rev / docToken 一并替换。
+ */
+function applyDiskVersion(tab, raw, { silent = false } = {}) {
+  const text = textOf(raw);
+  const wasActive = state.activeId === tab.id;
+  const scroll = wasActive && editor ? editor.getScrollTop() : tab.scroll;
+  tab.text = text;
+  tab.savedText = text;
+  tab.savedHash = hashText(text);
+  tab.dirty = false;
+  tab.missing = false;
+  tab.stale = false;
+  if (typeof raw?.rev === 'string' && raw.rev) tab.rev = raw.rev;
+  if (typeof raw?.docToken === 'string' && raw.docToken) tab.docToken = raw.docToken;
+  void deleteDraft(tab);
+  if (wasActive) {
+    if (editor) {
+      editor.setReadOnly(false);
+      editor.setText(text);
+      // 重载不该把读者甩回文首：按比例位置大致还原（正文变长变短后不追求逐行对上）。
+      requestAnimationFrame(() => {
+        if (activeTab()?.id !== tab.id) return;
+        editor.setScrollTop(scroll);
+        editor.requestMeasure();
+      });
+    }
+    schedulePreview(0);
+    scheduleOutline();
+  }
+  renderAll();
+  if (!silent) showToast('已换成磁盘版', 'info');
+}
+
+/** 外部变更的重新读取（横幅「用磁盘版」也走这里，不信任横幅创建时的旧快照）。 */
+async function reloadWorkspaceTab(tab) {
+  const rootToken = tab.rootToken || state.workspace.rootToken;
+  if (!rootToken) return;
+  try {
+    const raw = await bridge.call('ws.read', { rootToken, relPath: tab.path });
+    applyDiskVersion(tab, raw);
+  } catch (error) {
+    showToast(`重新载入失败：${error.message}`, 'err', 4200);
+  }
+}
+
+/**
+ * 开着的文档被外部改（宿主 v79 `doc-changed`，只对本窗持有令牌的文件发）。
+ *
+ * 先读磁盘正文再判断：本窗自己保存的回声可能**早于** `doc-saved` 到达，那时
+ * `pending` 还是 true——只看标志位会把用户自己的保存误报成「Agent 改过」。
+ * 内容与窗内（或刚交出去的快照）一致 ⇒ 没什么可同步，直接忽略。
+ */
+async function onDocChanged(payload) {
+  const relPath = String(payload?.relPath ?? '');
+  if (!relPath) return;
+  const tab = state.tabs.find((item) => item.kind === 'host' && item.workspace && item.path === relPath);
+  if (!tab || tab.media) return;
+  const rootToken = tab.rootToken || state.workspace.rootToken;
+  if (!rootToken) return;
+  let raw = null;
+  try {
+    raw = await bridge.call('ws.read', { rootToken, relPath });
+  } catch {
+    // 文件被删 / 根令牌换了：留给用户下一次操作时的具名错误，这里不刷屏
+    return;
+  }
+  const text = textOf(raw);
+  if (text === tab.text || (typeof tab.savedSnapshot === 'string' && text === tab.savedSnapshot)) return;
+  if (tab.pending || tab.dirty) {
+    // 有未保存改动（或改稿单在途）：绝不自动覆盖用户正在打的字，只出横幅。
+    showBanner(`「${tab.name}」在磁盘上被改过（可能是 Agent）`, [
+      { label: '用磁盘版', run: () => { clearBanner(); void reloadWorkspaceTab(tab); } },
+      { label: '保留我的', run: clearBanner },
+    ]);
+    return;
+  }
+  applyDiskVersion(tab, raw, { silent: true });
+}
+
 /* ── 保存 ── */
 
 async function saveActive() {
   const tab = activeTab();
-  if (!tab || !tab.dirty) return;
+  // 媒体标签没有正文可存：Ctrl/Cmd+S 保持不动作（不弹「没有可保存内容」之类噪声）。
+  if (!tab || tab.media || !tab.dirty) return;
   if (tab.kind === 'host') {
     if (!tab.docToken || tab.stale) {
       showToast('这份宿主文档的令牌已失效——请从会话里重新点开', 'err', 4200);
@@ -790,6 +1028,10 @@ async function saveActive() {
       if (res?.status === 'pending-review') {
         tab.reviewId = res.reviewId;
         showToast(`已交改稿单（+${res.added ?? 0} / −${res.removed ?? 0}）——等宿主确认`, 'ok', 4200);
+      } else if (res?.status === 'saved') {
+        // 租约直写：宿主已落盘并推过 doc-saved（事件先于回执到）。事件若已收尾，
+        // pending 已清、savedSnapshot 已消费——这里跳过，避免把期间的新打字当成已保存。
+        if (tab.pending) settleSaved(tab, res);
       } else if (res?.status === 'unchanged') {
         tab.savedText = tab.text;
         tab.savedHash = hashText(tab.text);
@@ -896,14 +1138,45 @@ function flushAllDrafts() {
 
 /* ── 宿主事件 ── */
 
-function onDocSaved(payload) {
-  const tab =
-    state.tabs.find((item) => item.reviewId && item.reviewId === payload?.reviewId) ??
-    state.tabs.find((item) => item.kind === 'host' && item.path === payload?.path);
-  if (!tab) {
-    showToast('宿主已写入一份文档（本窗没有对应标签）', 'info', 3000);
-    return;
+/**
+ * 回执里的 path 是宿主绝对路径，工作区标签存的是根内相对路径——两种都要能认。
+ * reviewId 优先：同一扇窗可能开着多份宿主文档，只有改稿单能精确对上发起它的标签。
+ */
+function findHostTabForPayload(payload) {
+  const reviewId = payload?.reviewId;
+  if (reviewId) {
+    const byReview = state.tabs.find((item) => item.reviewId && item.reviewId === reviewId);
+    if (byReview) return byReview;
   }
+  const raw = String(payload?.path ?? '');
+  if (!raw) return null;
+  const exact = state.tabs.find((item) => item.kind === 'host' && item.path === raw);
+  if (exact) return exact;
+  const lower = raw.replace(/\\/g, '/').toLowerCase();
+  return (
+    state.tabs.find((item) => {
+      if (item.kind !== 'host' || !item.workspace) return false;
+      const rel = String(item.path ?? '')
+        .replace(/\\/g, '/')
+        .toLowerCase();
+      return rel && lower.endsWith(`/${rel}`);
+    }) ?? null
+  );
+}
+
+/** 写前快照失败必须让用户看见：不静默是契约。事件与回执会各报一次，去重后只弹一条。 */
+function warnSnapshotFailure(snapshot) {
+  if (!snapshot || snapshot.ok !== false) return;
+  const text = `已写入，但写前快照失败：${snapshot.error || '未知原因'}`;
+  const now = Date.now();
+  if (text === state.lastSnapshotWarn && now - state.lastSnapshotWarnAt < 3_000) return;
+  state.lastSnapshotWarn = text;
+  state.lastSnapshotWarnAt = now;
+  showToast(text, 'warning', SNAPSHOT_WARN_MS);
+}
+
+/** 写入已确认后的统一收尾：改稿单批准与租约直写走同一套账。 */
+function settleSaved(tab, payload) {
   tab.savedText = tab.savedSnapshot ?? tab.text;
   tab.savedHash = hashText(tab.savedText);
   tab.dirty = tab.text !== tab.savedText;
@@ -913,19 +1186,30 @@ function onDocSaved(payload) {
   tab.stale = false;
   if (typeof payload?.rev === 'string') tab.rev = payload.rev;
   if (!tab.dirty) void deleteDraft(tab);
-  showToast(
-    tab.dirty ? `已写入快照；你在审阅期间的改动仍是草稿 · ${tab.name}` : `已写入宿主文档 · ${tab.name}`,
-    'ok',
-    3000,
-  );
+  warnSnapshotFailure(payload?.snapshot);
+}
+
+function onDocSaved(payload) {
+  const tab = findHostTabForPayload(payload);
+  if (!tab) {
+    showToast('宿主已写入一份文档（本窗没有对应标签）', 'info', 3000);
+    return;
+  }
+  // v79：无 reviewId = 租约直写（用户勾过「信任本窗」）；有 reviewId = 改稿单批准。
+  const leased = !payload?.reviewId && payload?.leased === true;
+  settleSaved(tab, payload);
+  const message = tab.dirty
+    ? `已写入快照；保存之后的新改动仍是草稿 · ${tab.name}`
+    : leased
+      ? `已直接写入 · ${tab.name}`
+      : `已写入宿主文档 · ${tab.name}`;
+  showToast(message, 'ok', 3000);
   renderAll();
   if (state.activeId === tab.id) schedulePreview(0);
 }
 
 function onDocRejected(payload) {
-  const tab =
-    state.tabs.find((item) => item.reviewId && item.reviewId === payload?.reviewId) ??
-    state.tabs.find((item) => item.kind === 'host' && item.path === payload?.path);
+  const tab = findHostTabForPayload(payload);
   if (tab) {
     tab.pending = false;
     tab.reviewId = null;
@@ -943,7 +1227,8 @@ async function checkExternal(force = false) {
   if (document.hidden && !force) return;
   if (Date.now() - state.lastWriteAt < 2000) return;
   const tab = activeTab();
-  if (!tab || tab.pending) return;
+  // 媒体标签没有正文、也没有草稿，外部变更检测与它无关（重新点开就是最新）。
+  if (!tab || tab.media || tab.pending) return;
   const now = Date.now();
   if (!force && now - state.lastCheckAt < 5000) return;
   state.lastCheckAt = now;
@@ -1141,7 +1426,7 @@ function onPreviewClick(event) {
   if (isDocumentName(resolved.path)) {
     void openLocal(resolved.path);
   } else {
-    showToast(`非文档文件：${resolved.path}（下一批接系统打开）`, 'info', 3600);
+    showToast(`非文档文件：${resolved.path}（卷库内文件暂不开系统预览）`, 'info', 3600);
   }
 }
 
@@ -1171,9 +1456,11 @@ function renderOutline() {
     empty.className = 'outline-empty';
     empty.textContent = !tab
       ? '打开文档后显示标题'
-      : tab.docKind === 'markdown'
-        ? '这份文档还没有标题'
-        : '代码 / 文本文件不显示大纲';
+      : tab.media
+        ? '只读预览没有大纲'
+        : tab.docKind === 'markdown'
+          ? '这份文档还没有标题'
+          : '代码 / 文本文件不显示大纲';
     frag.append(empty);
   } else {
     for (const item of items) {
@@ -1493,6 +1780,22 @@ function renderTopbar() {
   }
   const isMarkdown = tab.docKind === 'markdown';
   const isCode = tab.docKind === 'code';
+  if (tab.media) {
+    // 只读预览：编辑/分栏/保存一律隐藏或禁用——不给出「能改」的错觉。
+    el.docKind.textContent = `只读预览 · ${tab.media.kind === 'pdf' ? 'PDF' : '图片'}`;
+    el.docTitle.textContent = tab.name;
+    el.docTitle.title = tab.path;
+    el.btnSave.disabled = true;
+    el.btnMode.hidden = true;
+    el.btnSplit.hidden = true;
+    el.btnOutlineToggle.hidden = true;
+    el.btnOutline.hidden = true;
+    el.btnSplit.classList.remove('on');
+    el.app.dataset.view = 'media';
+    el.app.dataset.code = 'on';
+    el.btnTheme.textContent = state.theme === 'night' ? '白' : '夜';
+    return;
+  }
   const origin = tab.kind === 'host' ? (tab.workspace ? '工作区' : '宿主') : tab.missing ? '卷库' : '卷库';
   const kindWord = isMarkdown ? '文档' : isCode ? '代码' : '文本';
   const suffix = isCode
@@ -1526,6 +1829,14 @@ function renderStatus() {
     el.statusLeft.textContent = '未打开文档';
     el.statusCount.textContent = '';
     el.statusSave.textContent = '';
+    el.statusSave.className = 'status-save';
+    return;
+  }
+  if (tab.media) {
+    clearTimeout(state.countTimer);
+    el.statusLeft.textContent = '只读预览';
+    el.statusCount.textContent = tab.media.mime || '';
+    el.statusSave.textContent = '只读';
     el.statusSave.className = 'status-save';
     return;
   }
@@ -1604,12 +1915,108 @@ function updateEmptyState() {
     : TEXT_BRIDGE_FALLBACK;
 }
 
+/* ── 只读媒体（图片 / PDF）── */
+
+function renderMedia() {
+  const tab = activeTab();
+  if (!tab?.media) {
+    el.mediaHost.hidden = true;
+    state.mediaRendered = null;
+    return;
+  }
+  el.mediaHost.hidden = false;
+  const rendered = state.mediaRendered;
+  if (!rendered || rendered.tabId !== tab.id || rendered.dataUrl !== tab.media.dataUrl) {
+    state.mediaRendered = { tabId: tab.id, dataUrl: tab.media.dataUrl };
+    buildMedia(tab);
+  }
+  applyMediaZoom(tab);
+}
+
+/** 整块重建只在切换标签 / 换资产时发生：PDF iframe 每次重建都会重新加载，别跟着重绘跑。 */
+function buildMedia(tab) {
+  el.mediaBar.replaceChildren();
+  el.mediaBody.replaceChildren();
+  el.mediaFoot.replaceChildren();
+  el.mediaBody.classList.toggle('pdf', tab.media.kind === 'pdf');
+  const label = document.createElement('span');
+  label.className = 'media-label';
+  label.textContent = tab.media.kind === 'image' ? '图片 · 只读预览' : 'PDF · 只读预览';
+  el.mediaBar.append(label);
+
+  if (tab.media.kind === 'image') {
+    const zoom = document.createElement('span');
+    zoom.className = 'media-zoom';
+    for (const [mode, text] of [
+      ['fit', '适应窗口'],
+      ['actual', '100%'],
+    ]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tb-btn';
+      button.dataset.zoom = mode;
+      button.textContent = text;
+      zoom.append(button);
+    }
+    el.mediaBar.append(zoom);
+    const frame = document.createElement('div');
+    frame.className = 'media-frame';
+    const img = document.createElement('img');
+    img.src = tab.media.dataUrl;
+    img.alt = tab.name;
+    img.decoding = 'async';
+    frame.append(img);
+    el.mediaBody.append(frame);
+    el.mediaFoot.hidden = true;
+    return;
+  }
+
+  const frame = document.createElement('div');
+  frame.className = 'media-frame pdf';
+  const iframe = document.createElement('iframe');
+  iframe.title = `${tab.name}（PDF 只读预览）`;
+  // sandbox 留空：连 allow-same-origin 也不给——data URL 里的内容不该被当同源文档。
+  iframe.setAttribute('sandbox', '');
+  iframe.src = tab.media.dataUrl;
+  frame.append(iframe);
+  el.mediaBody.append(frame);
+  // 内嵌 PDF 靠浏览器自带的阅读器；环境不支持时就是白框，下方常驻出口兜底。
+  const note = document.createElement('span');
+  note.className = 'media-foot-note';
+  note.textContent = '内嵌渲染不出来时用系统程序打开';
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'tb-btn tb-primary';
+  open.textContent = '用系统程序打开';
+  open.addEventListener('click', () => void openExternalForTab(tab));
+  el.mediaFoot.append(note, open);
+  el.mediaFoot.hidden = false;
+}
+
+function applyMediaZoom(tab) {
+  if (tab?.media?.kind !== 'image') return;
+  const actual = tab.media.zoom === 'actual';
+  const frame = el.mediaBody.querySelector('.media-frame');
+  frame?.classList.toggle('fit', !actual);
+  for (const button of el.mediaBar.querySelectorAll('[data-zoom]')) {
+    button.classList.toggle('on', button.dataset.zoom === (actual ? 'actual' : 'fit'));
+  }
+}
+
+function setMediaZoom(mode) {
+  const tab = activeTab();
+  if (tab?.media?.kind !== 'image') return;
+  tab.media.zoom = mode === 'actual' ? 'actual' : 'fit';
+  applyMediaZoom(tab);
+}
+
 function renderAll() {
   renderTopbar();
   renderTabbar();
   renderSidebar();
   renderOutline();
   renderStatus();
+  renderMedia();
   renderBanner();
   updateEmptyState();
   applyTheme();
@@ -2047,6 +2454,10 @@ async function loadPersistedState() {
 function toggleMode() {
   const tab = activeTab();
   if (!tab) return;
+  if (tab.media) {
+    showToast('只读预览不能切换编辑模式', 'info', 3000);
+    return;
+  }
   if (tab.docKind !== 'markdown') {
     showToast('代码 / 文本文件直接编辑；预览只给 Markdown', 'info', 3000);
     return;
@@ -2058,6 +2469,10 @@ function toggleMode() {
 function toggleSplit() {
   const tab = activeTab();
   if (!tab) return;
+  if (tab.media) {
+    showToast('只读预览没有分栏', 'info', 3000);
+    return;
+  }
   if (tab.docKind !== 'markdown') {
     showToast('代码 / 文本文件不提供 Markdown 分栏', 'info', 3000);
     return;
@@ -2113,6 +2528,10 @@ function bindUi() {
   el.btnMode.addEventListener('click', toggleMode);
   el.btnSplit.addEventListener('click', toggleSplit);
   el.btnSave.addEventListener('click', () => void saveActive());
+  el.mediaBar.addEventListener('click', (event) => {
+    const button = event.target.closest?.('[data-zoom]');
+    if (button) setMediaZoom(button.dataset.zoom);
+  });
   el.btnTheme.addEventListener('click', toggleTheme);
   el.btnPalette.addEventListener('click', () => openPalette('files'));
   el.btnNew.addEventListener('click', () => void createDocument());
@@ -2281,6 +2700,11 @@ function bindUi() {
   });
   bridge.on('doc-saved', onDocSaved);
   bridge.on('doc-rejected', onDocRejected);
+  // v79：树跟着写盘事件走；开着的文档另有一条「被谁改了」的通道。
+  bridge.on('tree-changed', onTreeChanged);
+  bridge.on('doc-changed', (payload) => {
+    void onDocChanged(payload);
+  });
   bridge.on('window-closing', () => {
     flushAllDrafts();
     persistStateNow();

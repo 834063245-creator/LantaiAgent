@@ -7,11 +7,17 @@
 > manifest，构建脚本复制 `app/`）；`app.workspace` + `ws.list`/`ws.read`/`ws.search` +
 > `doc.follow`/`doc.asset` + 根只读令牌 + 多文档标签 + 树/快速打开/内容搜索/相对链接/图片 +
 > 本卷引用（会话消息里的可见引用推窗）。
-> **余 P1c 尾项**：`ws.stat`/树变更事件（非阻塞）；写仍每次过审（租约 = P2）。
+> **余 P1c 尾项**：`ws.stat`/树变更事件已随 0.6 清账（2026-12-02 · v79）；写租约同样已落地。
 > **0.5 代码文件支持已落地（2026-11-24）**：按扩展名分派 Markdown / 代码 / 文本；
 > 代码进 CodeMirror 源码编辑（JS/TS/JSON/Python/Rust/HTML/CSS/Shell/YAML/TOML/SQL/
 > C/C++/Java/Go/C#/Kotlin/Dart/Dockerfile 等；无 parser 的按纯文本），Markdown 预览/
 > 大纲/分栏自动收起；大文件 1.5M 字符闸 + NUL 二进制拒绝。**宿主零改动**（仍是契约 v78）。
+> **0.6 写租约 + 活树 + 非文本出口已落地（2026-12-02，契约 v79，文卷 0.6.0）**：
+> ① 写租约——首张改稿单上勾「信任本窗编辑此文件」后，本窗对该路径直写（写前快照到
+> `.lantai/doc-history/`，关窗/换根失效；Agent 写仍过审）；② `tree-changed` / `doc-changed`
+> ——工作区树跟着 Agent 的写/删/改名刷新，开着的文档被外部改会提示（脏稿不自动覆盖）；
+> ③ `ws.stat`（P1c 尾项清账）；④ 图片/PDF 窗内只读预览 + 其它非文本交系统程序
+> （`ws.openExternal` / `doc.openExternal`）；⑤ `fs_cap stat` 补 `mtime`。
 > **部署**：P1 需宿主 v78（重建 exe；先关掉运行中的兰台，否则 `target/release/lantai.exe`
 > 被占用会报 os error 32）；随包版默认在架阁，旧的手装 `md-editor` 需移走以免
 > 同时出现两扇文卷窗（随包工具名 `wenjuan_open`，旧手装 `md_open`）。
@@ -90,6 +96,8 @@ ws.stat({ rootToken, relPath })                    → { size, mtime, rev }
 
 > **落地口径（2026-11-23）**：P1b 先落「每次保存仍过审 + `baseRev` 冲突检测」；
 > 用户直写租约/快照是 P1c 余项（不把写安全降级混进第一批）。
+> **0.6 已补（2026-12-02 · v79）**：租约只由用户在确认面勾选产生（插件无申请通道），
+> 写前快照到 `.lantai/doc-history/`、关窗/换根失效；快照失败不挡保存但回执带原因。
 
 | 来源 | 行为 |
 |---|---|
@@ -106,7 +114,7 @@ kill switch：`app.workspace` 不声明 ⇒ 无 `ws.*`，行为退回 0.3.0。
 - 快速打开：`Ctrl/Cmd+P` 对工作区路径做子序列模糊（复用宿主 `app/search/file-match.ts` 的口径，窗内重写纯函数）。
 - 内容搜索：`Ctrl/Cmd+Shift+F` 走 `ws.search` `mode:'content'`（DSH 只搜文件名——这里是超越点）；结果按文件分组、行号跳转、可取消/有上限。
 - 多文档：根授权下可同时开 N 份令牌；tab 不再受「一窗一文档」限制。
-- 相对链接/图片：`doc.follow` / `doc.asset`；非文本文件先「用系统程序打开」，不重造 PDF/Office。
+- 相对链接/图片：`doc.follow` / `doc.asset`；图片/PDF 自 0.6 起在窗内只读预览（`ws.asset`），Office/Excel 仍交系统程序，不重造其预览。
 - 会话面：宿主在开窗/切卷时推 `session-files`（本卷引用过的文件，去重 + 上限），左栏「本卷」直接列。
 
 ## 3. 批次
@@ -116,9 +124,10 @@ kill switch：`app.workspace` 不声明 ⇒ 无 `ws.*`，行为退回 0.3.0。
 | **P0（已落地）** | CM6 + 阅读/编辑/分栏 + GFM 预览 + 大纲 + 查找替换 + 草稿自动保存/恢复 + 外部变更检测 + 夜读 + 最近/多标签（自家卷库） | 500KB md 不卡；中文输入法不丢字；关窗不丢草稿；宿主改稿单回推三态正确 |
 | **P1a 打包**（A 定位的随包） | 第一方软件型产物：`builtin-roster.json` 的 `software` 段（app/appSource/dataDir/tools）+ 构建脚本复制 `app/` → `dist-plugins/builtin/hologram/md-editor/`；装载器按名册装载 | **已落地 2026-11-23**：42 个出厂产物；随包默认在架阁、可禁用；手装 `md-editor` 调试形态仍可独立用 |
 | **P1b 契约** | `app.workspace` + `ws.*` + 多令牌/根授权 + `rev` 冲突 + 事件；四类拒绝测试；契约升版 + convergence 双轨 | **已落地 2026-11-23 · v77**：根只读令牌、`ws.list`/`ws.read`、`ws.read` 顺带 docToken、多文档保存、`baseRev` conflict；`tests/plugin-workspace.test.ts` / `plugin-workspace-path.test.ts` |
-| **P1c 文件面** | 树 + 快速打开 + 内容搜索 + 多文档 + 链接/图片 + 本卷引用 | **主体已落地 2026-11-23 · v78**：树/多文档/`ws.search`/`doc.follow`/`doc.asset`/本卷引用；余 `ws.stat` + 树变更事件（非阻塞） |
+| **P1c 文件面** | 树 + 快速打开 + 内容搜索 + 多文档 + 链接/图片 + 本卷引用 | **主体已落地 2026-11-23 · v78**：树/多文档/`ws.search`/`doc.follow`/`doc.asset`/本卷引用；**尾项 `ws.stat` + 树变更事件随 0.6 清账（2026-12-02 · v79）** |
+| **P1d 写租约 + 活树 + 非文本**（0.6） | 信任直写 + 写前快照；`tree-changed`/`doc-changed`；`ws.stat`；图片/PDF 预览 + 系统程序打开 | **已落地 2026-12-02 · v79 · 文卷 0.6.0**：租约只由用户勾选产生（插件无申请通道）；树按目录合并刷新；脏稿遇外部改写只提示不覆盖；非文本不再只弹一句「请走系统程序」 |
 | **P2 会话原生** | Agent hunk 审阅（gutter 接受/拒绝）、选段→问 Agent/夹签/批注、版本历史、文档与卡片的互引 | Agent 改稿在编辑器内逐条裁决；选段一键进创作坞；批注随文件走 |
-| **P3 打磨** | PDF/图片预览、打印/导出、停靠/多窗、拖放导入、字号/版心偏好 | — |
+| **P3 打磨** | Office/Excel 预览、打印/导出、停靠/多窗、拖放导入、字号/版心偏好（图片/PDF 预览已随 0.6 提前落地） | — |
 
 ## 4. 测试与门禁
 
@@ -131,7 +140,7 @@ kill switch：`app.workspace` 不声明 ⇒ 无 `ws.*`，行为退回 0.3.0。
 ## 5. 明确不做
 
 - 不做 IDE：LSP、git 面板、终端、调试、任务运行器都不进文卷。
-- 不为 parity 重造 Office/Excel 预览（DSH 的 Excel/PDF 分块是 MB 级）；非文本文件交给系统程序。
+- 不为 parity 重造 Office/Excel 预览（DSH 的 Excel/PDF 分块是 MB 级）；图片/PDF 只做窗内只读预览（0.6），Office 仍交系统程序。
 - 不放开任意 fs；不让窗自报绝对路径；不引入新的状态库（窗内继续单一 store + 纯函数）。
 - 不把编辑器焊进宿主：A 是「随包的第一方插件」，不是「宿主内置面板」——可禁用、可替换这条不破。
 

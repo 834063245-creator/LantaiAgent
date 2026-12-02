@@ -19,6 +19,8 @@ interface ConfirmDialogProps {
   open: boolean;
   title: string;
   message: React.ReactNode;
+  /** 正文与按钮之间的附加区块（如「信任本窗编辑此文件」勾选；v79 改稿单用）。 */
+  extra?: React.ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: 'default' | 'danger';
@@ -30,6 +32,7 @@ export function ConfirmDialog({
   open,
   title,
   message,
+  extra,
   confirmLabel = '确认',
   cancelLabel = '取消',
   tone = 'default',
@@ -84,6 +87,7 @@ export function ConfirmDialog({
           </button>
         </div>
         <div className="cd-body">{message}</div>
+        {extra ? <div className="cd-extra">{extra}</div> : null}
         <div className="cd-actions">
           <button ref={cancelRef} type="button" className="sp-btn sp-btn-cancel" onClick={onCancel}>
             {cancelLabel}

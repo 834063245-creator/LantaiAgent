@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  assetKindOf,
   basename,
   countText,
   dirname,
@@ -118,5 +119,18 @@ describe('文卷纯函数', () => {
     expect(isPluginInternalName('state.json')).toBe(true);
     expect(isPluginInternalName('drafts/a.md')).toBe(true);
     expect(isPluginInternalName('docs/a.json')).toBe(false);
+  });
+
+  it('非文本资产：图片/PDF 只读预览分类（不改 docKindOf 的 svg 归属）', () => {
+    expect(assetKindOf('a.png')).toBe('image');
+    expect(assetKindOf('IMG.JPEG')).toBe('image');
+    expect(assetKindOf('a.webp')).toBe('image');
+    expect(assetKindOf('deck/slides.pdf')).toBe('pdf');
+    expect(assetKindOf('a.docx')).toBeNull();
+    expect(assetKindOf('a.zip')).toBeNull();
+    expect(assetKindOf('README')).toBeNull();
+    // svg 仍按代码/文本打开（docKindOf 负责），assetKindOf 只是「非文本分支」的判据。
+    expect(docKindOf('a.svg')).toEqual({ kind: 'code', language: 'html' });
+    expect(assetKindOf('a.svg')).toBe('image');
   });
 });

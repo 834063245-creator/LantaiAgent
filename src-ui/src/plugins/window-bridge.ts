@@ -24,14 +24,24 @@ import { useShellStore } from '../app/shell-store';
 import {
   kernelListDirectory,
   kernelListDirectoryFlat,
+  kernelOpenWithSystem,
   kernelReadFile,
   kernelReadFileBase64,
   kernelSearchContent,
+  kernelStatFile,
   kernelWriteFile,
 } from '../rpc-contract';
 import { summarizeDocumentDiff } from '../state/plugin-document-diff';
 import { hasPendingReviewForWindow, requestDocumentReview } from '../state/plugin-document-review';
-import { issueDocumentGrant, resolveDocumentGrant, resolveWorkspaceGrant } from '../state/plugin-document-store';
+import {
+  grantDocumentLease,
+  hasDocumentGrantForPath,
+  hasDocumentLease,
+  issueDocumentGrant,
+  pendingWorkspaceGrant,
+  resolveDocumentGrant,
+  resolveWorkspaceGrant,
+} from '../state/plugin-document-store';
 import {
   contentRevision,
   isWithinWorkspace,
@@ -41,6 +51,7 @@ import {
   relativeWorkspacePath,
   resolveFileHref,
 } from '../state/plugin-workspace-path';
+import { useWorkspaceFsStore, type WorkspaceFsMutation } from '../state/workspace-fs-store';
 import type { PluginDataFs } from './data-fs';
 import { pluginDataFs } from './data-fs';
 
@@ -53,7 +64,11 @@ export const WINDOW_BRIDGE_PROTOCOL = 'lantai-plugin-bridge';
  *    收到与否无保证；需要可靠持久化的插件应改动即存）。
  *  - workspace-open：`{ rootToken, rootPath, sessionFiles? }`（P1；sessionFiles = 本卷引用的
  *    工作区相对路径，可见事实，不是扫盘结果）。
- *  - doc-open：`{ docToken, path, rootToken? }`；doc-saved / doc-rejected 见下。 */
+ *  - doc-open：`{ docToken, path, rootToken? }`；doc-saved / doc-rejected 见下。
+ *  - tree-changed（v79）：`{ relPath, kind }`——根内某处写/删/改名（Agent 工具、宿主写、
+ *    本窗保存都会触发）；`relPath` 是变更后的相对路径（rename 另发一条旧路径）。
+ *  - doc-changed（v79）：`{ relPath, kind }`——**本窗持有文档令牌**的那份文件被外部改过；
+ *    与 `doc-saved` 的分工：`doc-saved` 只回本窗自己交的那张单，`doc-changed` 是谁改的都报。 */
 export type WindowBridgeEvent =
   | 'bridge-ready'
   | 'window-closing'
@@ -61,7 +76,9 @@ export type WindowBridgeEvent =
   | 'doc-open'
   /** 改稿单裁决回推（批 2）：approve → 已落盘；reject → 用户退回或写盘失败（带 reason）。 */
   | 'doc-saved'
-  | 'doc-rejected';
+  | 'doc-rejected'
+  | 'tree-changed'
+  | 'doc-changed';
 
 /** 桥方法白名单（默认最小集——扩展须过契约审视，克制开面）。 */
 export type WindowBridgeMethod =
@@ -81,7 +98,15 @@ export type WindowBridgeMethod =
   | 'ws.search'
   /** 文档内相对链接 / 相对图片（P1c）：按当前文档目录解析，根外拒绝。 */
   | 'doc.follow'
-  | 'doc.asset';
+  | 'doc.asset'
+  /** 工作区文件元信息（v79）：`{ size, isDir, mtime, rev }`——树/标签判新鲜用，不读正文。 */
+  | 'ws.stat'
+  /** 工作区资产（v79，非文本面）：图片/PDF 读成 data URL（8 MiB 源上限）。 */
+  | 'ws.asset'
+  /** 非文本出口（v79）：交系统默认程序打开——图片/PDF/Office/压缩等不再只弹一句提示。 */
+  | 'ws.openExternal'
+  /** 同上，但凭文档令牌（宿主直接开窗、没有工作区根的那种文档）。 */
+  | 'doc.openExternal';
 
 /** 工作区搜索命中（相对根路径；content 模式带行号与预览）。 */
 export interface WorkspaceSearchHit {
@@ -116,6 +141,12 @@ export interface WindowBridgeDeps {
   ) => Promise<WorkspaceSearchResult>;
   /** 读工作区资产（图片/PDF，base64；缺省 = kernelReadFileBase64）。 */
   readWorkspaceAsset?: (path: string) => Promise<string>;
+  /** 文件元信息（v79 `ws.stat`；缺省 = fs_cap stat）。 */
+  statFile?: (path: string) => Promise<{ size: number; isDir: boolean; mtime: number }>;
+  /** 交系统默认程序打开（v79 非文本出口；缺省 = fs_cap open_with_system）。 */
+  openWithSystem?: (path: string) => Promise<string>;
+  /** 写前快照落盘（v79 写租约；缺省 = fs_cap write）。落点由宿主算，窗看不到。 */
+  writeSnapshot?: (path: string, content: string) => Promise<void>;
 }
 
 /** 递归把目录树摊平为相对路径（name 搜索用；忽略项由 kernelListDirectory 过滤）。 */
@@ -193,6 +224,14 @@ export function defaultWindowBridgeDeps(): WindowBridgeDeps {
     readWorkspaceFile: (path) => kernelReadFile(path),
     searchWorkspace: defaultSearchWorkspace,
     readWorkspaceAsset: (path) => kernelReadFileBase64(path),
+    statFile: async (path) => {
+      const info = await kernelStatFile(path);
+      return { size: info.size, isDir: info.isDir, mtime: info.mtime };
+    },
+    openWithSystem: (path) => kernelOpenWithSystem(path),
+    writeSnapshot: async (path, content) => {
+      await kernelWriteFile(path, content);
+    },
   };
 }
 
@@ -252,6 +291,51 @@ function resolveDocumentHref(
   return { target, relPath, rootToken: grant.rootToken };
 }
 
+/** `openExternal` 的可执行/脚本后缀拒绝表。
+ *
+ *  为什么要有这张表：ShellExecuteW 对 `.exe` / `.bat` / 脚本就是**执行**，而工作区是
+ *  只读授权——插件不能写，但工作区里可能本来就有可执行文件（比如 `target/release/*.exe`）。
+ *  不拦的话，「只读根」等于给了插件一条拉起任意程序的通道。产品需要的是「打开文档类
+ *  文件」，不是「运行东西」；真要跑程序的路径是终端/Agent 工具，不在这扇窗里。 */
+const OPEN_EXTERNAL_DENY_RE =
+  /\.(exe|msi|msix|bat|cmd|com|scr|pif|cpl|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|jar|dll|lnk|reg|msc|application|appx)$/i;
+
+/** 工作区文件句柄（ws.stat / ws.asset / ws.openExternal 共用）：根令牌 → 根内绝对路径。
+ *  与 ws.read 同一套围栏（相对路径归一 + 拼接 + 根判定），不另开后门。 */
+function resolveWorkspaceFile(
+  binding: BridgeBinding,
+  rootTokenValue: unknown,
+  relPathValue: unknown,
+  method: string,
+): { rootToken: string; rootPath: string; relPath: string; absolute: string } {
+  if (!binding.workspace) {
+    throw new Error(`${method} 拒绝：插件未声明 app.workspace（工作区授权未开启）`);
+  }
+  const rootToken = reqStr(rootTokenValue, 'rootToken');
+  const grant = resolveWorkspaceGrant(binding.windowId, binding.pluginName, rootToken);
+  if (grant == null) throw new Error(`${method} 拒绝：工作区根令牌无效或已过期`);
+  const relNorm = normalizeRelPath(reqStr(relPathValue, 'relPath'));
+  if (relNorm == null || relNorm === '') {
+    throw new Error(`${method} 拒绝：相对路径非法（必须是根内的文件路径）`);
+  }
+  const absolute = joinWorkspacePath(grant.rootPath, relNorm);
+  if (absolute == null) throw new Error(`${method} 拒绝：路径越出工作区根`);
+  return { rootToken, rootPath: grant.rootPath, relPath: relNorm, absolute };
+}
+
+/** 写租约快照落点：`<根>/.lantai/doc-history/<扁平相对路径>.<时间戳>.bak`。
+ *  `.lantai` 是应用自己的目录（不在工作区树里冒充用户文件）；文件名过长时截断 +
+ *  路径哈希后缀（Windows 255 字符上限）。 */
+function snapshotPathFor(rootPath: string, absolutePath: string): string | null {
+  const rel = relativeWorkspacePath(rootPath, absolutePath);
+  if (rel == null || rel === '') return null;
+  const flat = rel.replace(/\//g, '__');
+  const suffix = contentRevision(rel).split('.').pop() ?? '0';
+  const head = flat.length > 96 ? `${flat.slice(0, 96)}~${suffix}` : flat;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return joinWorkspacePath(rootPath, `.lantai/doc-history/${head}.${stamp}.bak`);
+}
+
 /** 宿主 → 窗：回执（ok=true 带 result——undefined 归一为 null；ok=false 带 error）。 */
 function postResult(cw: Window, payload: Record<string, unknown>): void {
   try {
@@ -283,6 +367,65 @@ export function postBridgeEvent(
     cw.postMessage({ protocol: WINDOW_BRIDGE_PROTOCOL, op: 'event', event, windowId, ...(payload ?? {}) }, '*');
   } catch {
     // 窗已关——尽力而为，丢即丢
+  }
+}
+
+// ── 工作区变更 → 窗（v79）────────────────────────────────────────────
+// 唯一变更源 = `workspace-fs-store`（fs_cap 写类成功后 bump；Agent 工具、宿主写、
+// 本窗保存都走同一条口）。这里只做三件事：按根围栏过滤 → 换算相对路径 → 推
+// `tree-changed` / `doc-changed`。不做节流——一轮里的连续写本来不多，窗侧按目录/标签合并。
+
+let mutationUnsub: (() => void) | null = null;
+/** 本窗自己发起的写：只抑制 `doc-changed`（自己写的回声不该被当成「外部改了」），
+ *  `tree-changed` 照发——树刷新是无害且必要的。键 = `${windowId}\0${path}`。 */
+const selfWrites = new Map<string, number>();
+
+function markSelfWrite(windowId: string, path: string): void {
+  selfWrites.set(`${windowId}\u0000${path}`, Date.now());
+}
+
+function consumeSelfWrite(windowId: string, path: string): boolean {
+  const key = `${windowId}\u0000${path}`;
+  if (!selfWrites.has(key)) return false;
+  selfWrites.delete(key);
+  return true;
+}
+
+function ensureMutationSubscription(): void {
+  if (mutationUnsub) return;
+  mutationUnsub = useWorkspaceFsStore.subscribe((state) => {
+    const mutation = state.last;
+    if (mutation) broadcastWorkspaceMutation(mutation);
+  });
+}
+
+function dropMutationSubscriptionIfIdle(): void {
+  if (bindings.size > 0 || !mutationUnsub) return;
+  mutationUnsub();
+  mutationUnsub = null;
+}
+
+/** 变更 → 各窗：树按根围栏过滤；只有**持有该文件文档令牌**的窗才收 `doc-changed`。 */
+function broadcastWorkspaceMutation(mutation: WorkspaceFsMutation): void {
+  const seen = new Set<string>();
+  for (const binding of bindings.values()) {
+    if (!binding.workspace || seen.has(binding.windowId)) continue;
+    seen.add(binding.windowId);
+    const grant = pendingWorkspaceGrant(binding.windowId);
+    if (!grant) continue;
+    // rename 两端目录都要刷新（旧路径那棵树也不少一片叶子）。
+    for (const absolute of mutation.from ? [mutation.path, mutation.from] : [mutation.path]) {
+      const rel = relativeWorkspacePath(grant.rootPath, absolute);
+      if (rel == null || rel === '') continue;
+      postBridgeEventToWindow(binding.windowId, 'tree-changed', { relPath: rel, kind: mutation.kind });
+    }
+    const rel = relativeWorkspacePath(grant.rootPath, mutation.path);
+    if (rel != null && rel !== '' && hasDocumentGrantForPath(binding.windowId, binding.pluginName, mutation.path)) {
+      // 自己刚写的那一份：回 doc-saved 就够了，不再当成「外部改了」报给同一扇窗。
+      if (!consumeSelfWrite(binding.windowId, mutation.path)) {
+        postBridgeEventToWindow(binding.windowId, 'doc-changed', { relPath: rel, kind: mutation.kind });
+      }
+    }
   }
 }
 
@@ -410,9 +553,60 @@ async function invokeMethod(binding: BridgeBinding, method: string, params: unkn
       if (base64.length > 12_000_000) throw new Error('doc.asset 拒绝：资产超过 8 MiB');
       return { dataUrl: `data:${mime};base64,${base64}`, mime, relPath };
     }
+    // 工作区文件元信息（v79）：树/标签判新鲜用——只回 size/mtime/rev，不读正文。
+    case 'ws.stat': {
+      const { relPath, absolute } = resolveWorkspaceFile(binding, p.rootToken, p.relPath, 'ws.stat');
+      const statFile = binding.deps.statFile;
+      if (!statFile) throw new Error('ws.stat 拒绝：宿主未装配文件元信息能力');
+      const info = await statFile(absolute);
+      return {
+        relPath,
+        size: info.size,
+        isDir: info.isDir,
+        mtime: info.mtime,
+        rev: `${info.size}:${info.mtime}`,
+      };
+    }
+    // 工作区资产（v79，非文本面）：图片/PDF 读成 data URL（8 MiB 源上限，同 doc.asset）。
+    case 'ws.asset': {
+      const { relPath, absolute } = resolveWorkspaceFile(binding, p.rootToken, p.relPath, 'ws.asset');
+      const mime = mimeOfPath(absolute);
+      const readAsset = binding.deps.readWorkspaceAsset ?? kernelReadFileBase64;
+      const base64 = await readAsset(absolute);
+      if (base64.length > 12_000_000) throw new Error('ws.asset 拒绝：资产超过 8 MiB');
+      return { dataUrl: `data:${mime};base64,${base64}`, mime, relPath, bytes: base64.length };
+    }
+    // 非文本出口（v79）：交系统默认程序打开。此前窗只能弹一句「请走系统程序」，
+    // 用户还得自己去资源管理器找——这句提示现在真兑现了。
+    case 'ws.openExternal': {
+      const { relPath, absolute } = resolveWorkspaceFile(binding, p.rootToken, p.relPath, 'ws.openExternal');
+      if (OPEN_EXTERNAL_DENY_RE.test(absolute)) {
+        throw new Error('ws.openExternal 拒绝：可执行/脚本文件不交系统程序打开（请用编辑器或终端）');
+      }
+      const openWithSystem = binding.deps.openWithSystem ?? kernelOpenWithSystem;
+      const opened = await openWithSystem(absolute);
+      return { relPath, path: opened };
+    }
+    case 'doc.openExternal': {
+      if (!binding.documents) {
+        throw new Error('doc.openExternal 拒绝：插件未声明 app.documents（文档通道未开启）');
+      }
+      const docToken = reqStr(p.docToken, 'docToken');
+      const grant = resolveDocumentGrant(binding.windowId, binding.pluginName, docToken);
+      if (grant == null) throw new Error('doc.openExternal 拒绝：文档令牌无效或已过期');
+      if (OPEN_EXTERNAL_DENY_RE.test(grant.path)) {
+        throw new Error('doc.openExternal 拒绝：可执行/脚本文件不交系统程序打开（请用编辑器或终端）');
+      }
+      const openWithSystem = binding.deps.openWithSystem ?? kernelOpenWithSystem;
+      const opened = await openWithSystem(grant.path);
+      return { path: opened };
+    }
     // 文档通道（批 2 写回）：门口与 doc.read 同三道（能力 / 令牌 / 绑窗），再多一道
     // 「一窗一笔待审」——同一扇窗不许同时挂两张改稿单（会在用户面前互相打架）。
     // **不直接落盘**：交单后立刻回 pending-review，用户批准才写（写盘调用零次是默认态）。
+    //
+    // v79 写租约：本窗对该路径持有租约 ⇒ **直写**（写前快照到 `.lantai/doc-history/`），
+    // 回 `{status:'saved'}`。租约只能由用户在确认面勾选「信任本窗」产生，插件无法自授。
     case 'doc.save': {
       if (!binding.documents) {
         throw new Error('doc.save 拒绝：插件未声明 app.documents（文档通道未开启）');
@@ -432,7 +626,44 @@ async function invokeMethod(binding: BridgeBinding, method: string, params: unkn
       }
       const summary = summarizeDocumentDiff(before, content);
       if (summary.added === 0 && summary.removed === 0) return { status: 'unchanged', path };
-      const { reviewId, approved } = requestDocumentReview({
+
+      if (hasDocumentLease(binding.windowId, binding.pluginName, path)) {
+        const rootGrant = grant.rootToken
+          ? resolveWorkspaceGrant(binding.windowId, binding.pluginName, grant.rootToken)
+          : null;
+        const snapshotPath = rootGrant ? snapshotPathFor(rootGrant.rootPath, path) : null;
+        let snapshot: { ok: boolean; path?: string; error?: string } = {
+          ok: false,
+          error: '该文档没有工作区根，未做写前快照',
+        };
+        if (snapshotPath) {
+          const writeSnapshot = binding.deps.writeSnapshot;
+          if (!writeSnapshot) {
+            snapshot = { ok: false, error: '宿主未装配快照能力' };
+          } else {
+            try {
+              await writeSnapshot(snapshotPath, before);
+              snapshot = { ok: true, path: snapshotPath };
+            } catch (e) {
+              // 快照失败不挡住用户的保存，但**不静默**：随回执/事件报给窗。
+              snapshot = { ok: false, error: errText(e) };
+            }
+          }
+        }
+        markSelfWrite(binding.windowId, path);
+        await binding.deps.writeDocument(path, content);
+        const rev = contentRevision(content);
+        postBridgeEventToWindow(binding.windowId, 'doc-saved', {
+          path,
+          rev,
+          leased: true,
+          snapshot,
+        });
+        return { status: 'saved', path, rev, leased: true, snapshot };
+      }
+
+      const canLease = grant.rootToken != null;
+      const { reviewId, decision } = requestDocumentReview({
         windowId: binding.windowId,
         pluginName: binding.pluginName,
         path,
@@ -440,20 +671,25 @@ async function invokeMethod(binding: BridgeBinding, method: string, params: unkn
         added: summary.added,
         removed: summary.removed,
         diff: summary.text,
+        // 没有工作区根就做不了写前快照 —— 不给「信任本窗」勾选，免得勾了却次次告警。
+        canTrust: canLease,
       });
       const windowId = binding.windowId;
-      void approved
-        .then(async (ok) => {
-          if (!ok) {
+      void decision
+        .then(async ({ approved, trust }) => {
+          if (!approved) {
             postBridgeEventToWindow(windowId, 'doc-rejected', { reviewId, path, reason: 'rejected' });
             return;
           }
           try {
+            if (trust && canLease) grantDocumentLease(windowId, binding.pluginName, path);
+            markSelfWrite(windowId, path);
             await binding.deps.writeDocument(path, content);
             postBridgeEventToWindow(windowId, 'doc-saved', {
               reviewId,
               path,
               rev: contentRevision(content),
+              leased: trust && canLease,
             });
           } catch (e) {
             postBridgeEventToWindow(windowId, 'doc-rejected', { reviewId, path, reason: errText(e) });
@@ -471,7 +707,7 @@ async function invokeMethod(binding: BridgeBinding, method: string, params: unkn
     }
     default:
       throw new Error(
-        `方法 "${method}" 不在白名单（默认最小集 fs.list/fs.read/fs.write/fs.delete/notify + doc.read/doc.save + ws.list/ws.read——按需申请）`,
+        `方法 "${method}" 不在白名单（默认最小集 fs.list/fs.read/fs.write/fs.delete/notify + doc.read/doc.save/doc.follow/doc.asset/doc.openExternal + ws.list/ws.read/ws.search/ws.stat/ws.asset/ws.openExternal——按需申请）`,
       );
   }
 }
@@ -533,19 +769,29 @@ export function bindBridgeWindow(
     workspace: capabilities.workspace === true,
   });
   ensureListener();
+  ensureMutationSubscription();
 }
 
 /** 视口容器解绑（iframe 卸载/关窗时调）。 */
 export function unbindBridgeWindow(cw: Window): void {
+  const binding = bindings.get(cw);
   bindings.delete(cw);
+  if (binding) {
+    for (const key of selfWrites.keys()) {
+      if (key.startsWith(`${binding.windowId}\u0000`)) selfWrites.delete(key);
+    }
+  }
   dropListenerIfIdle();
+  dropMutationSubscriptionIfIdle();
 }
 
 /** 测试复位（vitest 同 worker 模块态跨用例共享——防串味）。 */
 export function resetWindowBridgeForTests(): void {
   bindings.clear();
+  selfWrites.clear();
   if (listener && typeof window !== 'undefined') {
     window.removeEventListener('message', listener);
   }
   listener = null;
+  dropMutationSubscriptionIfIdle();
 }

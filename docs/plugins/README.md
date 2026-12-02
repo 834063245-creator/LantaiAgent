@@ -1171,11 +1171,14 @@ factory（出厂表，代码真源）
   宿主签发**令牌**（绑 windowId + 插件名），窗内收事件 `doc-open` 的 `{ docToken, path }`。
   **窗永远只说令牌、不报路径**：路径解释权只在宿主（否则等于任意读）。
 - **读**：`doc.read({ docToken })` → `{ path, text, rev }`（v77 起带内容版本）。
-- **写**：`doc.save({ docToken, content, baseRev? })` —— **不直接落盘**。宿主算差分、出一张**改稿单**给用户点头，
+- **写**：`doc.save({ docToken, content, baseRev? })` —— **默认不直接落盘**。宿主算差分、出一张**改稿单**给用户点头，
   回执是 `pending-review`（带 `reviewId` / `added` / `removed` / `diff`）；正文无变化回 `unchanged`；
   传了 `baseRev` 且与磁盘不一致回 `conflict`（不写盘）。用户批准 → 宿主写盘并发 `doc-saved`
   （带 `rev`）；退回或写盘失败 → `doc-rejected`（带 reason）。
-  **同一扇窗同时只许一张待审单**（否则两张单会在用户面前互相打架）。
+  **写租约（v79）**：用户在第一张改稿单上勾「信任本窗编辑此文件，直到关窗」后，本窗对该路径的保存
+  **直写**（回 `{ status: 'saved' }` + `doc-saved`，写前快照到 `<根>/.lantai/doc-history/`；快照失败
+  不挡保存，但回执 `snapshot.ok=false` 带原因）。租约**只能由用户勾选产生**——插件没有申请通道，
+  关窗/换根即失效，Agent 写永远过审。**同一扇窗同时只许一张待审单**（否则两张单会在用户面前互相打架）。
 - **谁来「打开文件」**：宿主在会话里点文件引用时，选注册面里**按名字排序第一个**声明 `app.documents` 的插件
   （`windows.openWith(path)`，v1 单选）；没有这样的插件 ⇒ 状态栏具名提示，不静默什么都不发生。
   窗已开着也照样能换页（设施层把新令牌推到同一窗，不重载 iframe）。
@@ -1202,6 +1205,14 @@ factory（出厂表，代码真源）
 - **相对引用**（v78）：`doc.follow({ docToken, href })` → `{ docToken, relPath }`（Markdown 相对链接）；
   `doc.asset({ docToken, href })` → `{ dataUrl, mime, relPath }`（相对图片/PDF，8 MiB 源上限）。
   两者都按**当前文档目录**解析、只收相对路径，根外/绝对路径/反斜杠一律具名拒绝。
+- **元信息 / 资产 / 非文本出口**（v79）：`ws.stat({ rootToken, relPath })` → `{ relPath, size, isDir, mtime, rev }`
+  （`rev = size:mtime`，不读正文）；`ws.asset({ rootToken, relPath })` → `{ dataUrl, mime, relPath, bytes }`
+  （图片/PDF 只读预览，8 MiB 源上限）；`ws.openExternal({ rootToken, relPath })`（宿主文档用
+  `doc.openExternal({ docToken })`）→ 交系统默认程序打开——窗不再只能弹一句「请走系统程序」。
+- **变更事件**（v79）：`tree-changed` `{ relPath, kind }`——根内写/删/改名（Agent 工具、宿主写、
+  本窗保存都会来；rename 两端各一条），窗据此刷新对应目录，不必重开窗；`doc-changed`
+  `{ relPath, kind }` 只推给**持有该文件文档令牌**的窗（自己写的回声被宿主抑制，只回 `doc-saved`）。
+  变更源 = 宿主 `fs_cap` 写类动作成功后的单一信号（`state/workspace-fs-store.ts`）。
 - **根令牌绑窗**：跨窗/跨插件串用拒绝；关窗/换根/卸载整窗回收（根 + 全部文档令牌）。
 - 范本：`examples/plugins/md-editor/`（工作区树 + 多文档标签）；协议真源同 §10.5。
 - **随包形态（P1a）**：第一方软件型产物走 `builtin-roster.json` 的 `software` 段

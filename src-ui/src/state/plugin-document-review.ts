@@ -9,12 +9,23 @@
 //   · 退回 / 写盘失败 → `doc-rejected`（带 reason）。
 //
 // 一窗一笔：同窗已有待审时，新申请直接拒（防用户面前堆两张改稿单互相打架）。
+//
+// v79 起裁决多一位 `trust`：用户在确认面勾「信任本窗编辑此文件，直到关窗」⇒ 批准后
+// 宿主给该窗对该路径发写租约（后续保存直写 + 写前快照）。**租约只能从这里产生**——
+// 插件无法自我授权直写（写安全的边界在宿主确认面，不在桥上）。
 
 import { type PendingDocumentReview, useDocumentReviewStore } from './plugin-document-review-store';
 
+/** 用户对一笔改稿单的裁决：是否写入 + 是否授予本窗写租约。 */
+export interface DocumentReviewDecision {
+  approved: boolean;
+  /** 仅 approved=true 时有意义；默认 false（未勾选 = 下次仍过审）。 */
+  trust: boolean;
+}
+
 interface PendingEntry {
   review: PendingDocumentReview;
-  resolve: (approved: boolean) => void;
+  resolve: (decision: DocumentReviewDecision) => void;
 }
 
 const entries = new Map<string, PendingEntry>();
@@ -26,19 +37,19 @@ export function hasPendingReviewForWindow(windowId: string): boolean {
   return false;
 }
 
-/** 提交一笔改稿单：挂进 store（UI 渲染）并返回「用户是否批准」的 Promise。 */
+/** 提交一笔改稿单：挂进 store（UI 渲染）并返回用户裁决的 Promise。 */
 export function requestDocumentReview(review: Omit<PendingDocumentReview, 'reviewId'>): {
   reviewId: string;
-  approved: Promise<boolean>;
+  decision: Promise<DocumentReviewDecision>;
 } {
   seq += 1;
   const reviewId = `review#${seq}`;
   const full: PendingDocumentReview = { ...review, reviewId };
-  const approved = new Promise<boolean>((resolve) => {
+  const decision = new Promise<DocumentReviewDecision>((resolve) => {
     entries.set(reviewId, { review: full, resolve });
   });
   useDocumentReviewStore.getState().show(full);
-  return { reviewId, approved };
+  return { reviewId, decision };
 }
 
 /** 关窗 / 卸载：该窗的待审单一律作废（不写盘、不留弹窗）——令牌已随窗回收，
@@ -47,25 +58,25 @@ export function cancelDocumentReviewsForWindow(windowId: string): void {
   for (const [reviewId, entry] of entries) {
     if (entry.review.windowId !== windowId) continue;
     entries.delete(reviewId);
-    entry.resolve(false);
+    entry.resolve({ approved: false, trust: false });
   }
   const current = useDocumentReviewStore.getState().review;
   if (current && current.windowId === windowId) useDocumentReviewStore.getState().hide();
 }
 
-/** 用户裁决（确认面调用）：批准 = 走落盘；退回 = 不写盘。 */
-export function settleDocumentReview(reviewId: string, approved: boolean): void {
+/** 用户裁决（确认面调用）：批准 = 走落盘（可同时授予写租约）；取消 = 不写盘。 */
+export function settleDocumentReview(reviewId: string, approved: boolean, trust = false): void {
   const entry = entries.get(reviewId);
   if (!entry) return;
   entries.delete(reviewId);
   const current = useDocumentReviewStore.getState().review;
   if (current && current.reviewId === reviewId) useDocumentReviewStore.getState().hide();
-  entry.resolve(approved);
+  entry.resolve({ approved, trust: approved && trust });
 }
 
 /** 测试复位（vitest 同 worker 模块态跨用例共享）。 */
 export function resetDocumentReviewsForTests(): void {
-  for (const e of entries.values()) e.resolve(false);
+  for (const e of entries.values()) e.resolve({ approved: false, trust: false });
   entries.clear();
   useDocumentReviewStore.getState().hide();
   seq = 0;

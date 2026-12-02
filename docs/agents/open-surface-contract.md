@@ -8,9 +8,9 @@
 > `doc-sync` 门禁里的 `check:contract-fingerprint`）：契约文件清单的 sha256
 > 指纹记录在下方标记行，**文件变更未升版/未更新指纹 = 红**。
 
-当前版本：78
+当前版本：79
 
-<!-- contract-fingerprint: 1713722c396d7861263da5227e8ea73360d2bbe2e934ec249ce6d9aebdc08215 -->
+<!-- contract-fingerprint: 7e03883022a508a052b8ea39478ea3b00228cd7d3139b044eb6026d91d382fc7 -->
 
 ## 契约面载体（`src/composition/contract-version.ts` 单一真源）
 
@@ -41,6 +41,7 @@
 
 | 版本 | 日期 | 变更 | 依据 |
 |---|---|---|---|
+| 79 | 2026-12-02 | **文卷「写租约 + 活树 + 非文本出口」（纯增量）**：① `doc.save` 写租约——用户在宿主确认面勾「信任本窗编辑此文件」后，本窗对该路径直写（写前快照到 `.lantai/doc-history/`，关窗/换根失效），回执 `{status:'saved'}`；未勾选逐字不变（`pending-review` + `doc-saved`/`doc-rejected`）。插件无申请通道，租约只能由用户勾选产生。② 桥面加 `ws.stat`（`{size,isDir,mtime,rev}`，不读正文）、`ws.asset`（图片/PDF → data URL，8 MiB 闸）、`ws.openExternal` / `doc.openExternal`（交系统默认程序）。③ 事件面加 `tree-changed`（根内写/删/改名，rename 两端各一条）与 `doc-changed`（仅推给持有该文件令牌的窗）。④ 同版 `fs_cap stat` 补 `mtime`（epoch 毫秒；取不到回 0）。 | 施工单 `docs/plans/wenjuan-editor-plan.md`；守护 `tests/plugin-document-lease.test.ts` + `tests/plugin-workspace-files.test.ts` |
 | 78 | 2026-11-23 | **工作区文件面收尾（P1c，纯增量）**：桥面加 `ws.search`（name/content，命中只回根内相对路径）、`doc.follow`（按当前文档目录解析相对链接）、`doc.asset`（相对图片/PDF → data URL，8 MiB 源上限）。`workspace-open` 载荷增可选 `sessionFiles`（本卷引用的根内相对路径，来自可见消息事实）。相对引用禁 scheme/绝对路径/反斜杠，根外一律拒；不声明 `app.workspace` / `app.documents` 仍分别 kill switch。 | 施工单 `docs/plans/wenjuan-editor-plan.md`；守护 `tests/plugin-workspace.test.ts` + `tests/plugin-workspace-path.test.ts` + `tests/plugin-session-refs.test.ts` |
 | 77 | 2026-11-23 | **工作区授权（P1，纯增量）**：`manifest.app.workspace: true` + 桥 `ws.list` / `ws.read`。声明后开窗即签发**工作区根只读**根令牌（用户 2026-11-23 拍板：根只读默认，不做「仅此文件」档）；桥面只收 `{ rootToken, relPath }`，绝对路径拼接 / `..` 围栏 / 忽略规则全在宿主；`ws.read` 顺带签发文档令牌，保存仍走 `doc.save` 改稿单。同版 `doc.read` 回执补 `rev`、`doc-saved` 补 `rev`（冲突检测/外部变更；尾键，旧消费者忽略）。不声明 `app.workspace` ⇒ 桥里没有 `ws.*`、不发根令牌。 | 施工单 `docs/plans/wenjuan-editor-plan.md`；守护 `tests/plugin-workspace.test.ts` + `tests/plugin-workspace-path.test.ts` + `tests/plugin-window-document.test.ts`（rev） |
 | 76 | 2026-11-23 | **v75 收尾：契约面只有「文件位置 / 注释」变更，形状零变更**：`app.size` 的尺寸围栏（`APP_WINDOW_SIZE_MIN/MAX`）仍在 `plugins/types.ts`；消费它的宿主几何算式模块从 `plugins/window-metrics.ts` 迁到 `state/window-metrics.ts`（`tests/privileged-zone-freeze` 要求 `plugins/` 顶层只减不增——UI 几何件归 state），types.ts 注释路径同步更正。指纹重算；**对外零可感知差异**。 | 守卫 `tests/privileged-zone-freeze.test.ts`；无形状变更，无需迁移 |

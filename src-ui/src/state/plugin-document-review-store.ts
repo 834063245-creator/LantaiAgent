@@ -23,6 +23,9 @@ export interface PendingDocumentReview {
   removed: number;
   /** 差分展示文本（宿主算，可截断；计数是全量）。 */
   diff: string;
+  /** 能否授写租约（v79）：文档有工作区根才做得了写前快照——没有根就不给「信任」勾选，
+   *  免得用户勾了却每次保存都收到「未做快照」的警告。 */
+  canTrust: boolean;
 }
 
 interface DocumentReviewState {

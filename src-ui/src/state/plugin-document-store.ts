@@ -18,6 +18,11 @@
 //   · 开窗签发、关窗整窗回收（根 + 全部文档令牌 + 最近令牌指针）；
 //   · 同一窗同一路径复用同一文档令牌（多标签不重复签发）；
 //   · 非渲染状态（没有订阅者）：纯模块 Map + 显式复位，故意不进 zustand。
+//
+// 写租约（v79，2026-12-02）：「信任本窗编辑此文件，直到关窗」——用户在第一张改稿单上
+// 勾选后，本窗对该路径的保存**直写**（写前快照由 window-bridge 负责），不再每次出单。
+// 租约只随窗/换根回收，**不随时间过期**；插件自己无法申请租约（只能由用户在宿主确认面
+// 勾选），这条是写安全的边界：窗不能自我授权直写。
 
 /** 一笔工作区根授权：窗 + 插件 + 真实根（根路径只有宿主看得见）。 */
 export interface WorkspaceGrant {
@@ -42,11 +47,43 @@ export interface DocumentGrant {
   issuedAt: number;
 }
 
+/** 写租约（v79）：用户勾「信任本窗编辑此文件」后，本窗对该路径直写，关窗失效。 */
+export interface DocumentLease {
+  windowId: string;
+  pluginName: string;
+  path: string;
+  grantedAt: number;
+}
+
 const workspaceGrants = new Map<string, WorkspaceGrant>();
 const documentGrants = new Map<string, DocumentGrant>();
+/** 写租约：key = `${windowId}\0${path}`（一窗一路径一条；关窗/换根整窗回收）。 */
+const documentLeases = new Map<string, DocumentLease>();
 /** 每窗最近一次签发的文档令牌（帧在 bridge-ready 后据此推 doc-open）。 */
 const lastDocTokenByWindow = new Map<string, string>();
 let seq = 0;
+
+function leaseKey(windowId: string, path: string): string {
+  return `${windowId}\u0000${path}`;
+}
+
+/** 授予写租约（只由宿主确认面的「信任本窗」勾选触发——插件无此通道）。 */
+export function grantDocumentLease(windowId: string, pluginName: string, path: string): void {
+  documentLeases.set(leaseKey(windowId, path), { windowId, pluginName, path, grantedAt: Date.now() });
+}
+
+/** 该窗对该路径是否持有写租约（跨插件不中：租约跟窗+插件一起登记）。 */
+export function hasDocumentLease(windowId: string, pluginName: string, path: string): boolean {
+  const lease = documentLeases.get(leaseKey(windowId, path));
+  return lease != null && lease.pluginName === pluginName;
+}
+
+/** 关窗 / 换根：该窗全部租约作废（下次保存重新过审）。 */
+export function revokeDocumentLeasesForWindow(windowId: string): void {
+  for (const [key, lease] of documentLeases) {
+    if (lease.windowId === windowId) documentLeases.delete(key);
+  }
+}
 
 function nextToken(prefix: 'ws' | 'doc'): string {
   seq += 1;
@@ -131,13 +168,21 @@ export function resolveDocumentGrant(windowId: string, pluginName: string, docTo
   return grant;
 }
 
+/** 该窗是否持有某条真实路径的文档令牌（v79：`doc-changed` 只推给开着的文档）。 */
+export function hasDocumentGrantForPath(windowId: string, pluginName: string, path: string): boolean {
+  for (const grant of documentGrants.values()) {
+    if (grant.windowId === windowId && grant.pluginName === pluginName && grant.path === path) return true;
+  }
+  return false;
+}
+
 /** 该窗最近签发的文档令牌（帧在 bridge-ready 后据此推 doc-open）；无 → null。 */
 export function pendingDocumentGrant(windowId: string): DocumentGrant | null {
   const token = lastDocTokenByWindow.get(windowId);
   return token ? (documentGrants.get(token) ?? null) : null;
 }
 
-/** 关窗 / 换根 / 卸载：整窗回收（根 + 文档 + 最近指针）。 */
+/** 关窗 / 换根 / 卸载：整窗回收（根 + 文档 + 租约 + 最近指针）。 */
 export function revokeDocumentGrantsForWindow(windowId: string): void {
   for (const [token, grant] of workspaceGrants) {
     if (grant.windowId === windowId) workspaceGrants.delete(token);
@@ -145,6 +190,7 @@ export function revokeDocumentGrantsForWindow(windowId: string): void {
   for (const [token, grant] of documentGrants) {
     if (grant.windowId === windowId) documentGrants.delete(token);
   }
+  revokeDocumentLeasesForWindow(windowId);
   lastDocTokenByWindow.delete(windowId);
 }
 
@@ -152,6 +198,7 @@ export function revokeDocumentGrantsForWindow(windowId: string): void {
 export function resetDocumentGrantsForTests(): void {
   workspaceGrants.clear();
   documentGrants.clear();
+  documentLeases.clear();
   lastDocTokenByWindow.clear();
   seq = 0;
 }

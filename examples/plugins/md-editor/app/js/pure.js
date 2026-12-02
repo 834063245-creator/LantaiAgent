@@ -130,6 +130,12 @@ const SPECIAL_NAMES = Object.freeze({
   contributing: 'plain',
 });
 
+/* ── 非文本资产（0.6）：只服务「docKindOf 认不出」的分支 ──
+ * svg 在 docKindOf 里归 code（按文本打开，点树里的 .svg 语义不变），这里仍算图片；
+ * 调用点都在 docKindOf 返回 null 之后，所以 .svg 实际不会走到这条分支。 */
+const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif']);
+const PDF_EXT = new Set(['pdf']);
+
 /**
  * 文件名 → { kind: 'markdown'|'code'|'text', language }；不认识返回 null。
  * 代码文件 language 是 CM parser 名；text 用 'plain'（可编辑、无高亮）。
@@ -154,6 +160,23 @@ export function docKindOf(name) {
 /** 能进文卷文本面的文件（Markdown / 代码 / 纯文本）。 */
 export function isDocumentName(name) {
   return docKindOf(name) != null;
+}
+
+/**
+ * 非文本资产按扩展名分派 → 'image' | 'pdf' | null。
+ *
+ * 为什么不并进 docKindOf：那边回答的是「这份文件能不能当文本编辑、用什么语法」，
+ * 这里回答的是「窗里能不能只读预览」。svg 同时是代码也是图片，两个答案不同；
+ * 硬塞进一个函数会让 svg 的归属反复翻烧饼。
+ */
+export function assetKindOf(name) {
+  const base = basename(name).toLowerCase();
+  const dot = base.lastIndexOf('.');
+  if (dot < 0) return null;
+  const ext = base.slice(dot + 1);
+  if (IMAGE_EXT.has(ext)) return 'image';
+  if (PDF_EXT.has(ext)) return 'pdf';
+  return null;
 }
 
 /** 是否 Markdown（决定预览/大纲/分栏）。 */
