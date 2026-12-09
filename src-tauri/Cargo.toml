@@ -57,7 +57,7 @@ tauri-plugin-window-state = "2"
 
 [target.'cfg(windows)'.dependencies]
 # UIA 进程内 COM 客户端（desktop_uia_*）+ 物理输入合成（SendInput/剪贴板）
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
     # window_drag_band（拖动带夹紧）：SetWindowSubclass / DefSubclassProc
