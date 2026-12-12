@@ -29,6 +29,10 @@
 //     （面组件源码 + 被内联的 npm 依赖）落到宿主注入的同一份 React；
 //   - 零外部依赖产物：除 alias/host 重定向外全部 import 被 bundle 内联。
 //
+// 依赖取件（2026-12-12 立法）：esbuild 经 `src-ui/package.json` 锚点解析，不硬编码
+// node_modules 路径、不许指望 tsx/vite 顺带 hoist；取不到 = 具名错误 + 修法，
+// 且 `--check` 惰性不取件（依赖全空的检出里也得能跑）。见下方 esbuildBuild()。
+//
 // 插件清单（dir = 源码目录名；out = scope 产物目录名）：
 //   - renderers（P1）：行 id 分立双走查（builtin/<kind> + plugin/.../），
 //     displace 不声明；ROW_PREFIX 经 define 注入。
@@ -42,9 +46,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { build } from '../src-ui/node_modules/esbuild/lib/main.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanArtifactSources } from './lib/artifact-dynamic-imports.mjs';
 import { extractFaceKeys } from './lib/face-keys.mjs';
 
@@ -55,6 +59,46 @@ const builtinSrcRoot = join(repoRoot, 'src-ui', 'src', 'plugins', 'builtin');
 const distPluginsRoot = join(repoRoot, 'src-ui', 'dist-plugins');
 const outRoot = join(distPluginsRoot, 'builtin', 'hologram');
 const reactBridge = join(builtinSrcRoot, 'react-bridge.cjs');
+
+/* ── esbuild 取件（2026-12-12 事故立法）──
+ * 事故形态：`src-ui/node_modules` 被整棵删掉后，`npm run build` 报
+ *   `ERR_MODULE_NOT_FOUND … Cannot find module '…/src-ui/node_modules/esbuild/lib/main.js'`
+ * ——错误指向 node_modules 里的**一个文件**，读起来像「esbuild 坏了 / 版本冲突」，
+ * 实因是整棵依赖树不在（同批 vite / tsc / react 也全缺，只是 esbuild 第一个被 import）。
+ * 旧写法是静态 `import … from '../src-ui/node_modules/esbuild/lib/main.js'`，同时踩三条：
+ *   ① 硬编码 node_modules 路径——hoisted 位置一挪（依赖改成嵌套安装）就断；
+ *   ② 报错是模块解析错误，不是「依赖没装」，修法得靠人猜；
+ *   ③ 连 `--check`（纯文件对拍）也非得先把整棵依赖树装齐。
+ * 现规则：
+ *   - 解析锚点 = `src-ui/package.json`（本脚本在仓库根，根无 package.json，
+ *     裸 `import 'esbuild'` 解析不到 src-ui 的树）→ hoisted / nested 都跟着走；
+ *   - 取不到 ⇒ **具名错误 + 修法**（同 scripts/gen-tool-contract-md.cjs 的 tsx 取件纪律）；
+ *   - **惰性**：只有真编译才取件，`--check` / `--no-sync` 这类纯文件操作不受依赖影响。
+ * esbuild 同时在 src-ui devDependencies 里显式声明：它是本脚本的一等依赖——
+ * 现状里 vite 8 只把它列为 **optional peer**，实际是 tsx 顺带 hoist 上来的，
+ * 那条链一断（tsx 换代）构建就在此炸。 */
+let esbuildBuildFn = null;
+
+/** esbuild 的 `build`（首次调用时取件；缺依赖 ⇒ 具名退出，不抛模块解析错误）。 */
+async function esbuildBuild() {
+  if (esbuildBuildFn) return esbuildBuildFn;
+  const resolveFromUi = createRequire(join(repoRoot, 'src-ui', 'package.json'));
+  let entry;
+  try {
+    entry = resolveFromUi.resolve('esbuild');
+  } catch {
+    console.error(
+      '[build-builtin-plugins] 找不到 esbuild —— src-ui 的依赖树没装（或装残了）。\n' +
+        `  判据：src-ui/package.json 锚点解析不到 'esbuild'（${join(repoRoot, 'src-ui', 'node_modules')} 缺席）。\n` +
+        '  修：cd src-ui && npm ci\n' +
+        '  注：本机先清 NODE_ENV——Cowork/codely 进程链注入的 production 会让 npm 剥掉 devDependencies（CONVENTIONS §3）。',
+    );
+    process.exit(1);
+  }
+  const mod = await import(pathToFileURL(entry).href);
+  esbuildBuildFn = mod.build ?? mod.default?.build;
+  return esbuildBuildFn;
+}
 
 /* ── 名册单一真源（2026-09-06）：39 个内置产物的清单事实唯一在
  * src-ui/src/plugins/builtin-roster.json（dir/buildOrder/entry/hostModule/face/
@@ -207,6 +251,7 @@ function redirectHostModule(srcDir, hostModule) {
 }
 
 async function buildPlugin(spec) {
+  const build = await esbuildBuild(); // 惰性取件（缺依赖在此具名失败，见上方纪律）
   const srcDir = join(builtinSrcRoot, spec.dir);
   const outDir = join(outRoot, spec.dir);
   rmSync(outDir, { recursive: true, force: true });

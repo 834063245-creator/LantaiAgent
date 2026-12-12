@@ -81,6 +81,7 @@
     "@types/semver": "^7.8.0",
     "@webgpu/types": "^0.1.70",
     "cross-env": "^10.1.0",
+    "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "jsdom": "^29.1.1",
     "tsx": "^4.22.4",
