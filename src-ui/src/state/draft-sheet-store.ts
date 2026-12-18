@@ -122,6 +122,9 @@ export interface DraftMorph {
   /** 纸**发送那一刻的盒高**（快照，见 `DraftPaper.boxH`）：交接期纸盒一帧都不动。
    *  0 = 快照缺席（旧记录）⇒ 纸面回落到「卷的最小盒高」。 */
   paperH: number;
+  /** 题签快照（2026-12-18）：纸已从 `papers` 挪进 `morphs`，交接窗里天头第三行仍是**同一行
+   *  题签**（不是 11-19 已退役的那句定值文案）。`resolveRunConfig` 在这 260ms 按这份快照读。 */
+  picks: DraftPicks | null;
 }
 
 /** 纸的草稿槽键（`state/input-store` 的 `sessionDrafts`，**唯一发号处**）。
@@ -394,6 +397,8 @@ export const useDraftSheetStore = create<DraftSheetState>((set, get) => ({
           anchor: paper.anchor ?? { anchorX: 0, anchorY: 0, width: 1440 },
           // 交接期纸盒一帧都不动 ⇒ 快照发送那一刻的盒高（纸自己量不到了：记录已离开 papers）
           paperH: paper.boxH,
+          // 题签一并带走：交接窗里那一行读数还归这张纸（见 DraftMorph.picks）
+          picks: paper.picks,
         },
       },
     }));

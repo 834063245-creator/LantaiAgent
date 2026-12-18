@@ -98,10 +98,14 @@ export function resolveRunConfig(target: RunTarget, deps: RunDeps = {}): RunConf
   const workspaceMode = useModeStore.getState().permissionMode;
 
   if (target.kind === 'paper') {
-    const paper = useDraftSheetStore.getState().papers.find((p) => p.id === target.paperId);
+    const draft = useDraftSheetStore.getState();
+    const paper = draft.papers.find((p) => p.id === target.paperId);
+    /* **化卷交接窗**（2026-12-18）：纸的记录已从 papers 挪进 morphs，题签快照随记录带走——
+       那 260ms 里天头第三行仍是同一行题签，读数照旧按这张纸算。 */
+    const morph = paper ? undefined : draft.morphs[target.paperId];
     /* 纸不在了（迟到渲染 / 已弃）：**按无主读出**，绝不回落到焦点那张（本批根因）。 */
-    if (!paper) return bareConfig(fallback, presetSelected, workspaceMode);
-    const picks = paper.picks;
+    if (!paper && !morph) return bareConfig(fallback, presetSelected, workspaceMode);
+    const picks = paper ? paper.picks : (morph?.picks ?? null);
     /* 模型/思考的「显式」判据 = **与出生默认逐值不等**（与开卷那一刻 `applyDraftPicks`
      * 的「全默认 = 零覆盖」同一把尺子——纸的题签生来就填好三笔，按「有没有 picks」
      * 判会把每一张纸都读成「用户改过」）。 */

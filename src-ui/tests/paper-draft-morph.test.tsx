@@ -20,6 +20,8 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { overlayServicePlugin } from '../src/composition/overlay-service';
+import { Context } from '../src/cordis';
 
 const layoutMock = vi.hoisted(() =>
   vi.fn((_p: { _text: string }, _maxWidth: number, lineHeight: number) => ({ lineCount: 1, height: lineHeight })),
@@ -119,6 +121,46 @@ describe('待题纸 · 化卷那一拍（V2-P3）', () => {
       sheetId: '7',
       box: null,
     });
+  });
+
+  it('交接窗里仍是同一条输入面与同一行题签（多纸拆树之后不许当帧撤 / 不许改口）', async () => {
+    const ctx = new Context();
+    const fiber = ctx.plugin(overlayServicePlugin);
+    await fiber;
+    try {
+      ctx.overlays.register({
+        id: 'probe-sheet',
+        slot: 'draft-sheet',
+        component: () => createElement('span', { className: 'probe-sheet' }, '纸上输入面'),
+      });
+      ctx.overlays.register({
+        id: 'probe-folio',
+        slot: 'draft-folio',
+        component: () => createElement('span', { className: 'probe-folio' }, '题签读数'),
+      });
+      const m = await mount();
+      root = m.root;
+      container = m.container;
+      await act(async () => {
+        useDraftSheetStore.getState().openSheet();
+        useDraftSheetStore.getState().setAnchor({ anchorX: 800, anchorY: 450, width: 1440 });
+      });
+      expect(container.querySelector('.probe-sheet')).not.toBeNull();
+      expect(container.querySelector('.probe-folio')).not.toBeNull();
+
+      await act(async () => {
+        useDraftSheetStore.getState().beginMorph(7);
+      });
+      const sheet = container.querySelector('[data-draft-sheet]');
+      expect(sheet?.getAttribute('data-morph')).toBe('out');
+      /* 多纸拆分（59e0dd5d）把纸拆成 PaperView / MorphView 两棵树时，交接态的 overlay
+       * 槽空了 ⇒ 发送那一瞬输入行与题签行**凭空不见**。两处都得跟着纸退（inert 可点不着）。 */
+      expect(sheet?.querySelector('.probe-sheet'), '交接窗里输入面还在（跟纸一起淡出）').not.toBeNull();
+      expect(sheet?.querySelector('.probe-folio'), '交接窗里题签行还在（同一行读数）').not.toBeNull();
+      expect(sheet?.textContent, '不许换回 11-19 已退役的定值句').not.toContain('题签随首句落账');
+    } finally {
+      await fiber.dispose();
+    }
   });
 
   it('纸盒 = 卷盒：盒底落在锚点 + 底距（化卷那一拍纸不往上跳）', async () => {

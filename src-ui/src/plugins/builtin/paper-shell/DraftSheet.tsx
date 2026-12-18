@@ -134,7 +134,7 @@ export function DraftSheet({ core }: { core: DraftSheetCore | null }) {
         />
       ))}
       {Object.entries(morphs).map(([paperId, morph]) => (
-        <MorphView key={paperId} paperId={paperId} morph={morph} />
+        <MorphView key={paperId} paperId={paperId} morph={morph} overlays={sheetOverlays} />
       ))}
     </>
   );
@@ -414,6 +414,7 @@ function PaperView({
 function MorphView({
   paperId,
   morph,
+  overlays,
 }: {
   paperId: string;
   morph: {
@@ -423,6 +424,8 @@ function MorphView({
     /** 纸**发送那一刻**的盒高（`beginMorph` 从纸面记录里带过来的快照）。 */
     paperH: number;
   };
+  /** 同一个 'draft-sheet' 槽的默认贡献（ComposerSheet）——交接窗里**接着退场**（2026-12-18）。 */
+  overlays: ReadonlyArray<{ id: string; component: React.ComponentType }>;
 }) {
   const folioH = measureFolioHeadHeight('案卷', STREAM_REGION.width);
   const regionMinH = EMPTY_REGION_CONTENT_H + REGION_FOOT_GAP + folioH;
@@ -487,12 +490,28 @@ function MorphView({
           <h2 className="pp-folio-title">
             案卷<span className="pp-draft-num">Nº</span>
           </h2>
-          <p className="pp-folio-sub">题签随首句落账 · 卷号于发送时发出</p>
+          {/* 交接期仍是**同一行题签**（2026-12-18）：纸的 picks 快照随 morph 记录走
+              （resolveRunConfig 在交接窗按它读）——绝不能换回 11-19 已退役的那句
+              「题签随首句落账 · 卷号于发送时发出」：一句内容在淡出窗里当场改口，
+              比不播还刺眼。 */}
+          <div className="pp-folio-sub" {...({ inert: true } as const)}>
+            <DraftFolioLine paperId={paperId} />
+          </div>
         </div>
       </div>
-      {/* 交接期：纸**正在化卷**——嘴上仍是这张纸，但输入面已撤（不能再打字，那句已经发出去了）。
-          留着这条空栈是为了让纸的高度与发送那一刻一致（盒一帧都不动，见上注）。 */}
-      <div className="pp-draft-stack" />
+      {/* 交接期：纸**正在化卷**——嘴上仍是这张纸，天头之下那条输入面**跟着纸一起退**
+          （2026-12-18 补回：多纸拆成两棵树时这一段只剩空栈，发送那一瞬输入行凭空没了）。
+          同一份 overlays 仍挂在本纸的 DraftPaperContext 下 ⇒ `ComposerSheet` 按纸取数；
+          inert + CSS 的 pointer-events: none 让退场窗里的件一律不接点击。 */}
+      <div className="pp-draft-stack" {...({ inert: true } as const)}>
+        <DraftPaperContext.Provider value={paperId}>
+          {overlays.map((def) => (
+            <PluginBoundary key={def.id} label={`待题纸 ${def.id}`}>
+              <def.component />
+            </PluginBoundary>
+          ))}
+        </DraftPaperContext.Provider>
+      </div>
     </div>
   );
 }

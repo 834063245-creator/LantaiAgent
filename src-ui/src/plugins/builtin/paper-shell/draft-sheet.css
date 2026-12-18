@@ -41,11 +41,20 @@
     inset -2px -3px 6px var(--sheet-shade),
     inset 0 0 0 7px color-mix(in oklch, var(--paper-deep) 30%, transparent),
     var(--elev-shadow);
+  display: flex;
+  flex-direction: column;
+}
+
+/* **落纸入场只给在办的纸，不给交接态的纸**（2026-12-18 补：多纸拆分之后化卷动效又被吃掉了）。
+ * 病灶：多纸批（59e0dd5d）把纸拆成 PaperView / MorphView 两个兄弟组件——化卷 = 换树，
+ * 交接态那是一个**新挂载**的 `.pp-draft-sheet`，于是基座上的 pp-draft-in 从 opacity 0
+ * 重新播起：发送那一帧纸整张透明（字也看不见），随后 260ms 从透明里淡回来、盖住
+ * 底下已经落好的卷 —— “纸不动，字换页”整窗作废。旧实现是同一个节点只加类，动画不会重启。
+ * 治法：入场动画收进 :not(.pp-draft-morph)。交接态的纸第一帧就是 opacity 1，只让字退。 */
+.pp-draft-sheet:not(.pp-draft-morph) {
   animation: pp-draft-in var(--m-sheet) backwards;
   /* 曲线走 longhand：简写里再叠一段 curve 是非法简写（同 paper-base 的 pp-spread 注） */
   animation-timing-function: var(--m-ease-io);
-  display: flex;
-  flex-direction: column;
 }
 
 @keyframes pp-draft-in {

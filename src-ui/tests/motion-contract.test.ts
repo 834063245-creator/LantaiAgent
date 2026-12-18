@@ -639,6 +639,17 @@ describe('§15 动效契约（散写时长守卫）', () => {
     const base = /^\.pp-draft-sheet \{([\s\S]*?)\n\}/m.exec(sheetCss);
     expect(base, '缺纸体基座规则').not.toBeNull();
     expect((base as RegExpExecArray)[1]).not.toMatch(/\b(transform|translate)\b/);
+
+    // ⑥ 落纸入场（pp-draft-in）只给**在办的纸**，不给交接态：多纸拆分之后 PaperView → MorphView
+    //    是另一棵树，新挂载的 .pp-draft-sheet 会从 opacity 0 重播 pp-draft-in——发送那一帧
+    //    纸整张透明，随后淡回来盖住已经落好的卷（“纸不动，字换页”整窗作废）。
+    //    入场动画因此收进 :not(.pp-draft-morph)；基座本身不许再带 animation。
+    expect((base as RegExpExecArray)[1], '纸体基座自带 animation 会在交接态的新挂载上重播').not.toMatch(
+      /\banimation\s*:/,
+    );
+    const birth = /\.pp-draft-sheet:not\(\.pp-draft-morph\)\s*\{([\s\S]*?)\n\}/.exec(sheetCss);
+    expect(birth, '缺「只给在办的纸」的落纸入场规则').not.toBeNull();
+    expect((birth as RegExpExecArray)[1]).toContain('pp-draft-in var(--m-sheet) backwards;');
   });
 
   it('非法简写不得回潮：`var(--m-*) var(--m-ease-*)` = 整条 animation/transition 被丢弃', () => {

@@ -174,6 +174,36 @@ describe('run-config · 四笔的单一解析层', () => {
     expect(ghost.providerName).toBe('deepseek');
   });
 
+  it('化卷交接窗：纸出了 papers、窗还没满——题签读数按快照算，窗满才回落无主', () => {
+    const id = useDraftSheetStore.getState().openSheet();
+    const picks = {
+      presetId: 'minimal',
+      providerName: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      thinking: 'high' as const,
+      permission: 'yolo' as const,
+    };
+    useDraftSheetStore.getState().setPicks(picks, id);
+    useDraftSheetStore.getState().beginMorph(7, id);
+
+    // 纸已离开 papers（交接态）——题签快照随 morph 记录走
+    expect(useDraftSheetStore.getState().papers.some((p) => p.id === id)).toBe(false);
+    expect(useDraftSheetStore.getState().morphs[id]?.picks).toEqual(picks);
+    const during = resolveRunConfig(paperTarget(id, PANEL));
+    expect(during).toMatchObject(picks);
+    expect(during.sources).toEqual({
+      preset: 'explicit',
+      model: 'explicit',
+      thinking: 'explicit',
+      permission: 'explicit',
+    });
+
+    useDraftSheetStore.getState().dismissOne(id);
+    const after = resolveRunConfig(paperTarget(id, PANEL));
+    expect(after.presetId).toBe('standard');
+    expect(after.providerName).toBe('deepseek');
+  });
+
   it('卷：卷级覆盖 ?? 全局默认（模型/思考/权限三笔各自分流）', () => {
     const compose = getComposeStore(PANEL).getState();
     compose.setModel('7', 'anthropic', 'claude-sonnet-4-6');
