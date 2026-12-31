@@ -399,8 +399,7 @@ export function createCompositionTool(override: Partial<CompositionToolDeps> = {
 }
 
 type ValidateResult =
-  | { ok: false; text: string }
-  | { ok: true; text: string; canonicalYaml: string; patch: CompositionPatch };
+  { ok: false; text: string } | { ok: true; text: string; canonicalYaml: string; patch: CompositionPatch };
 
 /** 校验（schema → 行可寻址性；两步都过才算可用）。错误带原因，不静默。 */
 export function validateText(text: string, deps: CompositionDeps): ValidateResult {

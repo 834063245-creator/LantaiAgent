@@ -370,9 +370,7 @@ function MdRemoteImage({ el, tail }: { el: Extract<MdBlock, { t: 'img' }>; tail?
 
 /** 本地图三态：读取中（空盒）→ data URI 直出｜可读错误行（读取/解码失败同形）。 */
 type LocalImageState =
-  | { status: 'loading' }
-  | { status: 'ready'; dataUri: string }
-  | { status: 'error'; reason: string };
+  { status: 'loading' } | { status: 'ready'; dataUri: string } | { status: 'error'; reason: string };
 
 /** 本地图：fs_cap read_base64（用户路径）→ data URI。读取失败与解码失败都换
  *  可读行「图片不可读：<文件名>」（title 带全路径与原因——不静默、盒界常在）；

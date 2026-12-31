@@ -465,10 +465,7 @@ async function loadChapterBody(book: Book, name: string): Promise<ChapterBody> {
 /* ── 组件 ──────────────────────────────────────────────────────────────────── */
 
 type OpenState =
-  | { status: 'loading' }
-  | { status: 'empty' }
-  | { status: 'ready'; book: Book }
-  | { status: 'error'; message: string };
+  { status: 'loading' } | { status: 'empty' } | { status: 'ready'; book: Book } | { status: 'error'; message: string };
 
 type ChapterState =
   | { status: 'idle' }

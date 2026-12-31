@@ -145,8 +145,7 @@ export type TokenAnchorRejectReason = 'no-anchor' | 'model' | 'tools' | 'history
 
 /** 锚核验结果：`ok` 时 `cut` = 增量从载荷第几条起算。 */
 export type TokenAnchorVerdict =
-  | { readonly ok: true; readonly cut: number }
-  | { readonly ok: false; readonly reason: TokenAnchorRejectReason };
+  { readonly ok: true; readonly cut: number } | { readonly ok: false; readonly reason: TokenAnchorRejectReason };
 
 /** 以锚回答的压力（带增量与具名原因，供调用方留痕）。 */
 export type TokenAnchoredPressure =

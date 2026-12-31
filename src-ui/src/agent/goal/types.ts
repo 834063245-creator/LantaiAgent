@@ -65,8 +65,7 @@ export type GoalOperation = 'create' | 'edit' | 'pause' | 'resume' | 'complete' 
 
 /** 非 clear 变更事件的数据形状（goal/change）。 */
 export type GoalChangeData =
-  | (GoalChange & { operation: Exclude<GoalOperation, 'clear'> })
-  | (GoalClearChange & { operation: 'clear' });
+  (GoalChange & { operation: Exclude<GoalOperation, 'clear'> }) | (GoalClearChange & { operation: 'clear' });
 
 /** 轮准入事件（goal/round）：`<goal_round>` 消息进入会话时追加，轮数只由它推进。 */
 export interface GoalRoundData {

@@ -44,8 +44,7 @@ import { ContributionChannel } from './contribution-channel';
  *  id 约定 '<插件名>/<钩子名>'（npm scope 风格——跨插件防撞名）。
  *  hook.name 是运行时日志/降级报错用名（HookRegistry 既有字段）。 */
 export type HookContribution =
-  | { id: string; kind: 'enrich'; hook: Hook }
-  | { id: string; kind: 'preflight'; hook: PreflightHook };
+  { id: string; kind: 'enrich'; hook: Hook } | { id: string; kind: 'preflight'; hook: PreflightHook };
 
 // ── 注册表内核（M1 收口：composition/contribution-channel 单一实现——
 //    本文件不再自持类；timing='next-assembly' 声明在构造点）──

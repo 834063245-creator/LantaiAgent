@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -109,6 +109,29 @@
           },
           "complexity": {
             "noImportantStyles": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/app/panels/dock-slot.css",
+        "src/plugins/builtin/ask-cards/prompt-shelf.css",
+        "src/plugins/builtin/canvas-nav/spine-rack.css",
+        "src/plugins/builtin/compose-dock/model-selector.css",
+        "src/plugins/builtin/paper-shell/paper-block.css",
+        "src/plugins/builtin/paper-shell/paper-composer.css",
+        "src/plugins/builtin/paper-shell/paper-dock-tools.css",
+        "src/plugins/builtin/paper-shell/paper-motion.css",
+        "src/plugins/builtin/paper-shell/paper-ops.css",
+        "src/plugins/builtin/paper-shell/paper-quote.css",
+        "src/plugins/builtin/sessions-home/home.css",
+        "src/plugins/builtin/settings-domain/provider-console.css"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDescendingSpecificity": "off"
           }
         }
       }

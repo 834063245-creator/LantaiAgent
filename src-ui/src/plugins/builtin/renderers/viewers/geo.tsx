@@ -47,9 +47,7 @@ interface GeoPoint {
 }
 
 type GeoShape =
-  | { kind: 'point'; p: GeoPoint }
-  | { kind: 'line'; pts: GeoPoint[] }
-  | { kind: 'polygon'; rings: GeoPoint[][] };
+  { kind: 'point'; p: GeoPoint } | { kind: 'line'; pts: GeoPoint[] } | { kind: 'polygon'; rings: GeoPoint[][] };
 
 /** 解析累积器（两个解析器共用形状；`error` 有值 = 不画图，出错误行 + 原文）。 */
 interface GeoAcc {

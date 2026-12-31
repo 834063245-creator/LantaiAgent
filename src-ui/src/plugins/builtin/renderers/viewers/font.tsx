@@ -40,10 +40,7 @@ const LADDER_PX = [14, 18, 24, 32] as const;
 const FONT_MAX_BYTES = 8 * 1024 * 1024;
 
 type FontLoad =
-  | { status: 'loading' }
-  | { status: 'unsupported' }
-  | { status: 'ready' }
-  | { status: 'error'; reason: string };
+  { status: 'loading' } | { status: 'unsupported' } | { status: 'ready' } | { status: 'error'; reason: string };
 
 /** 失败原因（Error / 非 Error 都成句；空消息不落成空白）。 */
 function reasonOf(e: unknown): string {

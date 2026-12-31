@@ -901,10 +901,7 @@ function MetricBody({ block }: BlockRendererProps) {
 
 /** 媒体加载状态（base64 拉取 + 生命周期守卫） */
 type MediaLoadState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'ready'; data: string }
-  | { status: 'error'; error: string };
+  { status: 'idle' } | { status: 'loading' } | { status: 'ready'; data: string } | { status: 'error'; error: string };
 
 /**
  * 经 read_file_base64 拉取本地文件（Tauri WebView 拦裸本地路径——
@@ -956,10 +953,7 @@ function FileShell({ ext, filePath }: { ext: string; filePath?: string }) {
 
 /** 文本加载状态（行窗口读取 + 生命周期守卫） */
 type TextLoadState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'ready'; data: string }
-  | { status: 'error'; error: string };
+  { status: 'idle' } | { status: 'loading' } | { status: 'ready'; data: string } | { status: 'error'; error: string };
 
 /**
  * 经 `fs_cap read` 拉取文本查看器的内容（B2）——**按行窗口读**（`limit = readLines + 1`），
@@ -1047,9 +1041,7 @@ class ViewerBoundary extends rendererReact.Component<ViewerBoundaryProps, Viewer
 
 /** 尺寸预检状态（P2）：读字节前先 `fs_cap stat`。 */
 type StatLoadState =
-  | { status: 'idle' | 'loading' }
-  | { status: 'ready'; size: number }
-  | { status: 'error'; error: string };
+  { status: 'idle' | 'loading' } | { status: 'ready'; size: number } | { status: 'error'; error: string };
 
 /**
  * 读字节前的**尺寸预检**（P2）：查看器面此前只能「整份读回来再判超限」，大文件会把
