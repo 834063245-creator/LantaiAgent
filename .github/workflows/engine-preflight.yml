@@ -45,9 +45,9 @@ jobs:
     env:
       RUSTC_WRAPPER: ''
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: stable
 
@@ -140,7 +140,7 @@ jobs:
               tar -czf ${{ matrix.artifact }}.tar.gz -C staging . ;;
           esac
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: |
