@@ -12,7 +12,8 @@ These `.dll` files are distributed as part of the Lantai repository and binary r
 
 ### 1.1 tree-sitter-kotlin.dll
 
-- **Source**: https://github.com/tree-sitter/tree-sitter-kotlin
+- **Version**: 1.2.0 (pinned in `engine/grammars/grammars.lock`)
+- **Source**: https://github.com/tree-sitter-grammars/tree-sitter-kotlin
 - **License**: MIT
 - **Usage**: Kotlin syntax parsing (dynamic grammar loaded at runtime)
 
@@ -42,7 +43,8 @@ SOFTWARE.
 
 ### 1.2 tree-sitter-markdown.dll
 
-- **Source**: https://github.com/tree-sitter/tree-sitter-markdown
+- **Version**: 0.5.4 (pinned in `engine/grammars/grammars.lock`)
+- **Source**: https://github.com/tree-sitter-grammars/tree-sitter-markdown
 - **License**: MIT
 - **Usage**: Markdown syntax parsing (dynamic grammar loaded at runtime)
 
@@ -72,7 +74,8 @@ SOFTWARE.
 
 ### 1.3 tree-sitter-toml.dll
 
-- **Source**: https://github.com/tree-sitter/tree-sitter-toml
+- **Version**: 0.7.0 (pinned in `engine/grammars/grammars.lock`)
+- **Source**: https://github.com/tree-sitter-grammars/tree-sitter-toml
 - **License**: MIT
 - **Usage**: TOML syntax parsing (dynamic grammar loaded at runtime)
 

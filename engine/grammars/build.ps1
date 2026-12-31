@@ -5,6 +5,7 @@
 # Requires: git, gcc/g++ (mingw64)
 # Note:    markdown requires -DTREE_SITTER_MARKDOWN_AVOID_CRASH for C++ scanner
 # Output:  grammars/tree-sitter-<lang>.dll
+# Pins:    grammars.lock (tag + commit) — fetch + checkout always verify the pinned commit
 
 param(
     [string]$Language,
@@ -15,23 +16,81 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BuildDir  = Join-Path $ScriptDir "build"
 $OutDir    = $ScriptDir  # grammars/ directory
+$PinFile   = Join-Path $ScriptDir "grammars.lock"
+
+function Read-GrammarPins {
+    if (-not (Test-Path -LiteralPath $PinFile)) {
+        throw "Missing pin file: $PinFile"
+    }
+    $pins = @{}
+    foreach ($raw in (Get-Content -LiteralPath $PinFile -Encoding utf8)) {
+        $line = ($raw -replace '#.*$', '').Trim()
+        if (-not $line) { continue }
+        $parts = $line -split '\s+'
+        if ($parts.Count -ne 3 -or $parts[1] -notmatch '^\S+$' -or $parts[2] -notmatch '^[0-9a-f]{40}$') {
+            throw "Bad grammars.lock line: $raw"
+        }
+        if ($pins.ContainsKey($parts[0])) {
+            throw "Duplicate language in grammars.lock: $($parts[0])"
+        }
+        $pins[$parts[0]] = @{ Tag = $parts[1]; Commit = $parts[2] }
+    }
+    return $pins
+}
+
+function Sync-GrammarCheckout {
+    param(
+        [string]$Language,
+        [string]$RepoUrl,
+        [string]$RepoDir,
+        [string]$Tag,
+        [string]$Commit
+    )
+    if ((Test-Path -LiteralPath $RepoDir) -and -not (Test-Path -LiteralPath (Join-Path $RepoDir ".git"))) {
+        throw "$RepoDir exists but is not a git repository - remove it and rerun"
+    }
+    $head = $null
+    if (Test-Path -LiteralPath (Join-Path $RepoDir ".git")) {
+        $head = (& git -C $RepoDir rev-parse HEAD 2>$null)
+        if ($LASTEXITCODE -ne 0) { $head = $null }
+    }
+    if (-not $head -or $head.Trim() -ne $Commit) {
+        if (-not (Test-Path -LiteralPath (Join-Path $RepoDir ".git"))) {
+            & git init --quiet $RepoDir
+            if ($LASTEXITCODE -ne 0) { throw "git init failed: $RepoDir" }
+            & git -C $RepoDir remote add origin $RepoUrl
+            if ($LASTEXITCODE -ne 0) { throw "git remote add failed: $RepoDir" }
+        }
+        Write-Host "  fetching $Language $Tag ..."
+        & git -C $RepoDir fetch --depth 1 --quiet origin "refs/tags/$Tag"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to fetch $Language $Tag" }
+        $fetched = (& git -C $RepoDir rev-parse "FETCH_HEAD^{commit}").Trim()
+        if ($LASTEXITCODE -ne 0 -or $fetched -ne $Commit) {
+            throw "$Language $Tag resolves to $fetched, expected pinned commit $Commit"
+        }
+        & git -C $RepoDir checkout --quiet --detach --force $Commit
+        if ($LASTEXITCODE -ne 0) { throw "Failed to checkout $Language at $Commit" }
+    }
+    $actual = (& git -C $RepoDir rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $actual -ne $Commit) {
+        throw "$Language HEAD is $actual, expected pinned commit $Commit"
+    }
+}
+
+$GrammarPins = Read-GrammarPins
 
 function Build-Grammar($lang) {
     $repoUrl = "https://github.com/tree-sitter-grammars/tree-sitter-$lang.git"
     $repoDir = Join-Path $BuildDir "tree-sitter-$lang"
     $dllName = "tree-sitter-$lang.dll"
     $dllPath = Join-Path $OutDir $dllName
+    $pin = $GrammarPins[$lang]
+    if (-not $pin) { throw "No pinned source for '$lang' in grammars.lock" }
 
     Write-Host "=== Building $lang ===" -ForegroundColor Cyan
 
-    # Clone if not already present
-    if (-not (Test-Path $repoDir)) {
-        Write-Host "  cloning $repoUrl ..."
-        $prev = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        cmd /c "git clone --depth 1 $repoUrl $repoDir 2>&1 >NUL"
-        $ErrorActionPreference = $prev
-    }
+    Write-Host "  pinned $($pin.Tag) ($($pin.Commit.Substring(0, 12)))"
+    Sync-GrammarCheckout -Language $lang -RepoUrl $repoUrl -RepoDir $repoDir -Tag $pin.Tag -Commit $pin.Commit
 
     # Find parser.c — flat repos (kotlin, toml) 递归找即可；markdown 是 monorepo，
     # 里面有**两个**语法（block 与 inline），导出符号不同名

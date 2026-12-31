@@ -1,0 +1,7 @@
+# Pinned upstream grammar sources for reproducible builds.
+# Format: <language> <tag> <full-commit-sha>
+# build.ps1 / build.sh fetch the tag, verify its commit, and reject upstream drift.
+# Refresh deliberately: update tag + SHA here, rebuild, then rerun grammar tests.
+kotlin v1.2.0 96e017a752d9f75a79ee64cc8cce4f299eb7f23b
+markdown v0.5.4 41ff24a6c775492c543b09228aeb98d1cd2b3a0f
+toml v0.7.0 64b56832c2cffe41758f28e05c756a3a98d16f41

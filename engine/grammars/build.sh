@@ -6,11 +6,13 @@
 # Requires: git, gcc/g++
 # Output:  grammars/tree-sitter-<lang>.so    (Linux)
 #          grammars/tree-sitter-<lang>.dylib  (macOS)
+# Pins:    grammars.lock (tag + commit) — fetch + checkout always verify the pinned commit
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$SCRIPT_DIR/build"
 OUT_DIR="$SCRIPT_DIR"
+PIN_FILE="$SCRIPT_DIR/grammars.lock"
 
 # Detect platform: .so on Linux, .dylib on macOS
 case "$(uname -s)" in
@@ -18,19 +20,72 @@ case "$(uname -s)" in
     *)      EXT="so" ;;
 esac
 
+lookup_pin() {
+    local lang="$1"
+    if [ ! -f "$PIN_FILE" ]; then
+        echo "Missing pin file: $PIN_FILE" >&2
+        return 1
+    fi
+    awk -v lang="$lang" '
+        /^[[:space:]]*#/ { next }
+        NF >= 3 && $1 == lang { print $2 " " $3; found = 1; exit }
+        END { if (!found) exit 1 }
+    ' "$PIN_FILE"
+}
+
+sync_checkout() {
+    local lang="$1" repo_url="$2" repo_dir="$3" pin_tag="$4" pin_commit="$5"
+    if [ -e "$repo_dir" ] && [ ! -d "$repo_dir/.git" ]; then
+        echo "  ERROR: $repo_dir exists but is not a git repository — remove it and rerun" >&2
+        return 1
+    fi
+    local head=""
+    if [ -d "$repo_dir/.git" ]; then
+        head="$(git -C "$repo_dir" rev-parse HEAD 2>/dev/null || true)"
+    fi
+    if [ "$head" != "$pin_commit" ]; then
+        if [ ! -d "$repo_dir/.git" ]; then
+            git init --quiet "$repo_dir"
+            git -C "$repo_dir" remote add origin "$repo_url"
+        fi
+        echo "  fetching $lang $pin_tag ..."
+        git -C "$repo_dir" fetch --depth 1 --quiet origin "refs/tags/$pin_tag"
+        local fetched
+        fetched="$(git -C "$repo_dir" rev-parse 'FETCH_HEAD^{commit}')"
+        if [ "$fetched" != "$pin_commit" ]; then
+            echo "  ERROR: $lang $pin_tag points at $fetched, expected pinned commit $pin_commit" >&2
+            return 1
+        fi
+        git -C "$repo_dir" checkout --quiet --detach --force "$pin_commit"
+    fi
+    head="$(git -C "$repo_dir" rev-parse HEAD)"
+    if [ "$head" != "$pin_commit" ]; then
+        echo "  ERROR: $lang HEAD is $head, expected pinned commit $pin_commit" >&2
+        return 1
+    fi
+}
+
 build_grammar() {
     local lang="$1"
     local repo_url="https://github.com/tree-sitter-grammars/tree-sitter-$lang.git"
     local repo_dir="$BUILD_DIR/tree-sitter-$lang"
     local out_name="tree-sitter-$lang.$EXT"
     local out_path="$OUT_DIR/$out_name"
+    local pin pin_tag pin_commit
 
     echo -e "\033[36m=== Building $lang ===\033[0m"
 
-    if [ ! -d "$repo_dir" ]; then
-        echo "  cloning $repo_url ..."
-        git clone --depth 1 "$repo_url" "$repo_dir" 2>&1 | tail -1
+    if ! pin="$(lookup_pin "$lang")"; then
+        echo "  ERROR: no pinned source for '$lang' in grammars.lock" >&2
+        return 1
     fi
+    read -r pin_tag pin_commit <<< "$pin"
+    if [[ ! "$pin_commit" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "  ERROR: invalid pinned commit for '$lang': $pin_commit" >&2
+        return 1
+    fi
+    echo "  pinned $pin_tag ($pin_commit)"
+    sync_checkout "$lang" "$repo_url" "$repo_dir" "$pin_tag" "$pin_commit"
 
     local parser_c
     # ⚠ markdown 是 monorepo，里面有**两个**语法：block（tree-sitter-markdown/）
