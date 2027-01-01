@@ -44,6 +44,7 @@ pub(crate) const DETACHED_PROCESS_FLAG: u32 = 0x00000008; // 仅一次性探测�
 
 pub(crate) mod bg_jobs;
 pub(crate) mod build_lock;
+pub(crate) mod clock;
 pub(crate) mod encoding;
 pub(crate) mod ipc_guard;
 pub(crate) mod job_observe;
@@ -56,6 +57,7 @@ pub(crate) mod stream_ring;
 //  graph_io（图谱分析装载轮询）已随图谱全量退役删除，2026-09-09。）
 pub(crate) use bg_jobs::*;
 pub(crate) use build_lock::*;
+pub(crate) use clock::*;
 pub(crate) use encoding::*;
 pub(crate) use ipc_guard::*;
 pub(crate) use job_observe::*;

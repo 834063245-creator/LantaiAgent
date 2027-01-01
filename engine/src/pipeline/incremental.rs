@@ -213,7 +213,7 @@ impl IncrementalUpdater {
             // 误判为过期 → 每次冷启动都白跑一次全量重分析。
             if let Err(e) = db.set_meta(
                 "graph_generated_at",
-                &chrono::Utc::now().timestamp_millis().to_string(),
+                &(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).to_string(),
             ) {
                 warn!("[incr] graph_generated_at 写入失败: {e}");
             }

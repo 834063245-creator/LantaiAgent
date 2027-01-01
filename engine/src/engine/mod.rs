@@ -355,7 +355,8 @@ impl Engine {
         }
 
         let started_at = std::time::Instant::now();
-        let started_at_ms = chrono::Utc::now().timestamp_millis() as u64;
+        let started_at_ms =
+            (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as u64;
 
         // 更新进度的辅助函数（避免重复状态写入模式）
         let set_progress = |phase: &str, current: usize, total: usize, file: &str| {

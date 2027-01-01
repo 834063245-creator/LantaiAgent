@@ -297,7 +297,7 @@ and used under their respective licenses (MIT, Apache-2.0, or dual MIT/Apache-2.
 | serde_json | 1 | MIT / Apache-2.0 |
 | tokio | 1 | MIT |
 | rayon | 1.10 | MIT / Apache-2.0 |
-| chrono | 0.4 | MIT / Apache-2.0 |
+| time | 0.3 | MIT / Apache-2.0 |
 | parking_lot | 0.12 | MIT / Apache-2.0 |
 | regex | 1 | MIT / Apache-2.0 |
 | walkdir | 2 | MIT |

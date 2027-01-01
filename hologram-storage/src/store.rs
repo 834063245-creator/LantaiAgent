@@ -15,6 +15,11 @@ use crate::memory::{LoadProgress, MemoryIndex};
 use crate::sqlite::SqliteDb;
 use hologram_graph::Graph;
 
+/// 当前 UTC 毫秒时间戳（与旧 chrono::Utc::now().timestamp_millis() 同口径）。
+fn now_utc_millis() -> i64 {
+    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
 /// 核心图存储。所有 MCP 工具通过此层读取。
 pub struct GraphStore {
     /// 内存索引（RwLock 支持并发读取）。
@@ -41,7 +46,7 @@ impl GraphStore {
         let start = std::time::Instant::now();
         let db = SqliteDb::open(project_root)?;
 
-        let load_start = chrono::Utc::now().timestamp_millis() as u64;
+        let load_start = now_utc_millis() as u64;
         let store = Self {
             index: RwLock::new(MemoryIndex::new()),
             db,
@@ -212,7 +217,7 @@ impl GraphStore {
                 "{}:{}:{}",
                 idx.node_count(),
                 idx.edge_count(),
-                chrono::Utc::now().timestamp_millis()
+                now_utc_millis()
             );
             idx.save_snapshot(&self.project_root, &token)?;
             // token 落库失败只 warn —— 退化为下次启动走 SQLite，安全。
@@ -226,10 +231,10 @@ impl GraphStore {
                 return Ok(());
             }
             // 记录本次持久化的完成时刻 —— 冷启动新鲜度判定的单一事实源。
-            if let Err(e) = self.db.set_meta(
-                "graph_generated_at",
-                &chrono::Utc::now().timestamp_millis().to_string(),
-            ) {
+            if let Err(e) = self
+                .db
+                .set_meta("graph_generated_at", &now_utc_millis().to_string())
+            {
                 warn!("[store] graph_generated_at 写入失败（冷启动新鲜度判定将回退旧逻辑）: {e}");
             }
             Ok(())
@@ -239,10 +244,10 @@ impl GraphStore {
                 // 记录本次持久化的完成时刻 —— 旧实现用 root/hologram_graph.json 的
                 // mtime 判定新鲜度，而冷启动实际读的是 SQLite，两者由不同路径写入
                 // 可能分歧 → 旧 SQLite 会被误判为“新鲜”永不重分析。
-                if let Err(e) = self.db.set_meta(
-                    "graph_generated_at",
-                    &chrono::Utc::now().timestamp_millis().to_string(),
-                ) {
+                if let Err(e) = self
+                    .db
+                    .set_meta("graph_generated_at", &now_utc_millis().to_string())
+                {
                     warn!(
                         "[store] graph_generated_at 写入失败（冷启动新鲜度判定将回退旧逻辑）: {e}"
                     );
@@ -268,7 +273,7 @@ impl GraphStore {
                 "{}:{}:{}",
                 idx.node_count(),
                 idx.edge_count(),
-                chrono::Utc::now().timestamp_millis()
+                now_utc_millis()
             );
             idx.save_snapshot(&self.project_root, &token)?;
             self.db
@@ -279,10 +284,10 @@ impl GraphStore {
             idx.to_sqlite(&self.db)
         };
         // 全量分析主路径（pipeline.rs）走这里 —— 同样记录持久化时刻，见 save() 注释。
-        if let Err(e) = self.db.set_meta(
-            "graph_generated_at",
-            &chrono::Utc::now().timestamp_millis().to_string(),
-        ) {
+        if let Err(e) = self
+            .db
+            .set_meta("graph_generated_at", &now_utc_millis().to_string())
+        {
             warn!("[store] graph_generated_at 写入失败（冷启动新鲜度判定将回退旧逻辑）: {e}");
         }
         stored
@@ -374,7 +379,7 @@ impl GraphStore {
     pub fn load_progress(&self) -> LoadProgress {
         let p = self.loading.read().clone();
         let start = self.load_start_ms.load(Ordering::Relaxed);
-        let now = chrono::Utc::now().timestamp_millis() as u64;
+        let now = now_utc_millis() as u64;
         LoadProgress {
             elapsed_ms: now.saturating_sub(start),
             ..p

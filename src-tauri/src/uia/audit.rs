@@ -54,7 +54,7 @@ fn cleanup_old_files(dir: &std::path::Path, prefix: &str, days: u64, now: std::t
 }
 
 fn audit_file_path() -> std::path::PathBuf {
-    let day = chrono::Local::now().format("%Y%m%d").to_string();
+    let day = crate::utils::local_day_compact();
     std::env::temp_dir().join(format!("{AUDIT_FILE_PREFIX}-{day}.jsonl"))
 }
 

@@ -848,7 +848,7 @@ pub(crate) fn write_install_meta(name: &str, source: &PluginSource) -> Result<()
     let meta = serde_json::json!({
         "source_kind": kind,
         "location": location,
-        "installed_at": chrono::Utc::now().to_rfc3339(),
+        "installed_at": crate::utils::format_rfc3339(time::OffsetDateTime::now_utc()),
     });
     let text =
         serde_json::to_string_pretty(&meta).map_err(|e| format!("序列化安装来源失败: {e}"))?;

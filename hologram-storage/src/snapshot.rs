@@ -446,6 +446,7 @@ mod tests {
 }
 
 /// 测试用：构造 bincode 时代的无 magic 头部（不依赖已移除的 bincode crate）。
+#[cfg(test)]
 fn encode_legacy_header_for_test(token: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + token.len() + 16);
     out.extend_from_slice(&(token.len() as u64).to_le_bytes());

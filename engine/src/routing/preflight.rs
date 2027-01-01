@@ -96,11 +96,19 @@ pub fn check_timeline_props(result: &Value) -> Value {
     })
 }
 
+fn utc_timestamp() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&time::macros::format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]Z"
+        ))
+        .expect("constant UTC timestamp format")
+}
+
 fn quiet_check_result(changed_files: &[String], one_line: &str, baseline_seed: bool) -> Value {
     json!({
         "passed": true,
         "one_line": one_line,
-        "timestamp": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "timestamp": utc_timestamp(),
         "changed_files": changed_files,
         "total_changed_files": changed_files.len(),
         "l5_violations": [],
@@ -321,7 +329,7 @@ pub fn run_full_check(
     json!({
         "passed": summary["passed"],
         "one_line": summary["one_line"],
-        "timestamp": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "timestamp": utc_timestamp(),
         "changed_files": changed_files,
         "total_changed_files": changed_files.len(),
         "l5_violations": violations.iter().filter(|v| v["level"]==5).collect::<Vec<_>>(),

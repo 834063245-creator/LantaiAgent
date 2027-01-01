@@ -26,7 +26,9 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local};
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::OffsetDateTime;
 
 /// 每份日志随包携带的最大字节数（尾部截取）——与轮转上限同数
 /// （`logging::LOG_MAX_BYTES`）：轮转后正常一份不截，两边只改一处。
@@ -78,7 +80,7 @@ struct ChannelRead {
     exists: bool,
     /// 文件全量大小（[实测]）。
     file_size: u64,
-    mtime: Option<DateTime<Local>>,
+    mtime: Option<OffsetDateTime>,
     /// 包内所载文本（可能为尾部截取）。
     text: String,
     truncated: bool,
@@ -113,7 +115,7 @@ pub(crate) struct ChannelOut {
 
 /// `diag_export` RPC 入口：组装 + 落盘 + 清理旧包，返回 JSON 摘要。
 pub(crate) fn diag_export(workspace: &Path) -> Result<serde_json::Value, String> {
-    let built = build_bundle(workspace, Local::now())?;
+    let built = build_bundle(workspace, crate::utils::local_now())?;
     Ok(serde_json::json!({
         "path": built.0.to_string_lossy(),
         "size": built.1,
@@ -124,7 +126,7 @@ pub(crate) fn diag_export(workspace: &Path) -> Result<serde_json::Value, String>
 /// 组装诊断包（可注入时间——测试用）。返回 (文件路径, 文件大小, 逐通道摘要)。
 pub(crate) fn build_bundle(
     workspace: &Path,
-    now: DateTime<Local>,
+    now: OffsetDateTime,
 ) -> Result<(PathBuf, u64, Vec<ChannelOut>), String> {
     let logs_dir = workspace.join(".lantai").join("logs");
     if !logs_dir.is_dir() {
@@ -154,7 +156,12 @@ pub(crate) fn build_bundle(
     let dir = workspace.join(".lantai").join("diag");
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("诊断包：创建目录失败 {}: {e}", dir.display()))?;
-    let path = dir.join(format!("lantai-diag-{}.txt", now.format("%Y%m%d-%H%M%S")));
+    let stamp = now
+        .format(&format_description!(
+            "[year][month][day]-[hour][minute][second]"
+        ))
+        .expect("constant diagnostic filename format");
+    let path = dir.join(format!("lantai-diag-{stamp}.txt"));
     std::fs::write(&path, out.as_bytes())
         .map_err(|e| format!("诊断包：写入失败 {}: {e}", path.display()))?;
     let size = out.len() as u64;
@@ -191,7 +198,10 @@ fn read_channel(path: &Path) -> Result<ChannelRead, String> {
         Err(e) => return Err(format!("诊断包：读不到 {} 的元数据：{e}", path.display())),
     };
     let file_size = meta.len();
-    let mtime = meta.modified().ok().map(DateTime::<Local>::from);
+    let mtime = meta
+        .modified()
+        .ok()
+        .map(|t| crate::utils::to_local(OffsetDateTime::from(t)));
     let mut file = std::fs::File::open(path)
         .map_err(|e| format!("诊断包：打开 {} 失败：{e}", path.display()))?;
     let start = file_size.saturating_sub(PER_FILE_CAP);
@@ -275,9 +285,9 @@ fn extract_ts(line: &str, style: TsStyle) -> Option<i64> {
 }
 
 fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
-    DateTime::parse_from_rfc3339(raw)
+    OffsetDateTime::parse(raw, &Rfc3339)
         .ok()
-        .map(|dt| dt.timestamp_millis())
+        .map(|dt| (dt.unix_timestamp_nanos() / 1_000_000) as i64)
 }
 
 /// 空档 top3（降序、最多 3 条）。
@@ -292,17 +302,19 @@ fn push_top_gap(gaps: &mut Vec<(i64, i64)>, gap: (i64, i64)) {
 fn render_header(
     out: &mut String,
     workspace: &Path,
-    now: DateTime<Local>,
+    now: OffsetDateTime,
     reads: &[ChannelRead],
     scans: &[Scan],
     channels: &[ChannelSpec],
 ) {
     let bar = "=".repeat(72);
     out.push_str(&format!("{bar}\n兰台诊断包 / lantai diag\n{bar}\n\n"));
-    out.push_str(&format!(
-        "生成时间：{}\n",
-        now.format("%Y-%m-%d %H:%M:%S %:z")
-    ));
+    let generated = now
+        .format(&format_description!(
+            "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]"
+        ))
+        .expect("constant diagnostic timestamp format");
+    out.push_str(&format!("生成时间：{generated}\n"));
     out.push_str(&format!("工作区：{}\n", workspace.display()));
     let boot = last_boot_identity(&reads[0].text);
     match &boot {
@@ -343,7 +355,12 @@ fn render_header(
                 spec.name,
                 fmt_bytes(r.file_size),
                 r.mtime
-                    .map(|m| m.format("%Y-%m-%d %H:%M:%S").to_string())
+                    .and_then(|m| {
+                        m.format(&format_description!(
+                            "[year]-[month]-[day] [hour]:[minute]:[second]"
+                        ))
+                        .ok()
+                    })
                     .unwrap_or_else(|| "未知".to_string()),
             ));
         } else {
@@ -533,11 +550,14 @@ fn fmt_bytes(n: u64) -> String {
 }
 
 fn fmt_ms(ms: i64) -> String {
-    DateTime::from_timestamp_millis(ms)
-        .map(|dt| {
-            dt.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .ok()
+        .and_then(|dt| {
+            crate::utils::to_local(dt)
+                .format(&format_description!(
+                    "[year]-[month]-[day] [hour]:[minute]:[second]"
+                ))
+                .ok()
         })
         .unwrap_or_else(|| "—".to_string())
 }
@@ -588,7 +608,6 @@ fn prune_old(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn tmp_ws(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lantai_diag_{tag}_{}", std::process::id()));
@@ -597,8 +616,8 @@ mod tests {
         d
     }
 
-    fn now_fixed() -> DateTime<Local> {
-        Local.timestamp_millis_opt(1_792_000_000_000).unwrap()
+    fn now_fixed() -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(1_792_000_000).expect("valid test timestamp")
     }
 
     #[test]

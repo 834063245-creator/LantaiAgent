@@ -73,7 +73,7 @@ impl AuditLogger {
 
 /// 构建时间戳字符串的辅助函数。
 pub fn now_iso() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    crate::utils::now_iso_z()
 }
 
 #[cfg(test)]

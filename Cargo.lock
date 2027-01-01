@@ -376,19 +376,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chrono"
-version = "0.4.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
-dependencies = [
- "iana-time-zone",
- "js-sys",
- "num-traits",
- "wasm-bindgen",
- "windows-link 0.2.1",
-]
-
-[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1488,7 +1475,6 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 name = "hologram-engine"
 version = "1.1.4"
 dependencies = [
- "chrono",
  "hologram-graph",
  "hologram-storage",
  "hologram-vector",
@@ -1506,6 +1492,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "streaming-iterator",
+ "time",
  "tokio",
  "tracing",
  "tracing-appender",
@@ -1554,7 +1541,6 @@ dependencies = [
 name = "hologram-storage"
 version = "1.1.4"
 dependencies = [
- "chrono",
  "hologram-graph",
  "hologram-vector",
  "parking_lot 0.13.0",
@@ -1563,6 +1549,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "time",
  "tracing",
  "walkdir 3.1.1",
 ]
@@ -1707,30 +1694,6 @@ dependencies = [
  "tower-service",
  "tracing",
  "windows-registry",
-]
-
-[[package]]
-name = "iana-time-zone"
-version = "0.1.65"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
-dependencies = [
- "android_system_properties",
- "core-foundation-sys",
- "iana-time-zone-haiku",
- "js-sys",
- "log",
- "wasm-bindgen",
- "windows-core",
-]
-
-[[package]]
-name = "iana-time-zone-haiku"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -2106,7 +2069,6 @@ name = "lantai"
 version = "1.1.4"
 dependencies = [
  "base64 0.23.1",
- "chrono",
  "encoding_rs",
  "flate2",
  "futures-util",
@@ -2130,6 +2092,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "time",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -2574,6 +2537,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.14",
+]
+
+[[package]]
+name = "num_threads"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c7398b9c8b70908f6371f47ed36737907c87c52af34c268fed0bf0ceb92ead9"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -4646,7 +4618,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "libc",
  "num-conv",
+ "num_threads",
  "powerfmt",
  "serde_core",
  "time-core",

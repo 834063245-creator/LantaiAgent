@@ -923,6 +923,16 @@ fn timeline_prune(conn: &Connection) {
     );
 }
 
+/// 本地时间戳 `YYYY-MM-DDTHH:MM:SS`（无法读取系统时区时退回 UTC）。
+fn local_timestamp() -> String {
+    time::OffsetDateTime::now_local()
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+        .format(&time::macros::format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]"
+        ))
+        .expect("constant local timestamp format")
+}
+
 /// 在任意 hologram.db 连接上记录时间线事件（WAL 安全）。
 pub fn timeline_record(
     conn: &Connection,
@@ -930,7 +940,7 @@ pub fn timeline_record(
     file: Option<&str>,
     summary: &str,
 ) -> Result<(), String> {
-    let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+    let ts = local_timestamp();
     conn.execute(
         "INSERT INTO timeline_events (timestamp, event_type, file, summary, properties)
          VALUES (?1, ?2, ?3, ?4, '{}')",
@@ -949,7 +959,7 @@ pub fn timeline_record_with_props(
     summary: &str,
     properties: &serde_json::Value,
 ) -> Result<(), String> {
-    let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+    let ts = local_timestamp();
     let props_str = serde_json::to_string(properties).unwrap_or_else(|_| "{}".into());
     conn.execute(
         "INSERT INTO timeline_events (timestamp, event_type, file, summary, properties)

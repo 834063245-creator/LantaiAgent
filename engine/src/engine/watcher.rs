@@ -375,7 +375,7 @@ impl Engine {
         // SCIP 合并后的图已全量落库 → 同步冷启动新鲜度基准（见 store.rs save()）。
         host.store.db.set_meta(
             "graph_generated_at",
-            &chrono::Utc::now().timestamp_millis().to_string(),
+            &(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).to_string(),
         )?;
         Ok(stats)
     }

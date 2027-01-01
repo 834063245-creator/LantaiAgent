@@ -126,6 +126,5 @@ fn read_session_index(dir: &std::path::Path) -> Option<std::collections::HashMap
 
 /// `SystemTime` → RFC3339 UTC（秒精度，与前端 `savedAt` 同形）。
 fn iso_utc_secs(t: std::time::SystemTime) -> String {
-    let dt: chrono::DateTime<chrono::Utc> = t.into();
-    dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    crate::utils::format_utc_secs_z(time::OffsetDateTime::from(t))
 }

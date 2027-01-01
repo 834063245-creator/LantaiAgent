@@ -56,9 +56,13 @@ impl log::Log for BootLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
+        let ts = crate::utils::local_now()
+            .format(&time::macros::format_description!(
+                "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3][offset_hour sign:mandatory]:[offset_minute]"
+            ))
+            .expect("constant boot log timestamp format");
         let line = format!(
-            "{} [{}] {}: {}",
-            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z"),
+            "{ts} [{}] {}: {}",
             record.level(),
             record.target(),
             record.args()

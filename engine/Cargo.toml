@@ -23,7 +23,7 @@ tree-sitter-javascript = "0.25"
 tree-sitter-typescript = "0.23"
 walkdir = "3"
 parking_lot = "0.13"
-chrono = "0.4"
+time = { version = "0.3", features = ["formatting", "macros"] }
 rayon = "1.10"
 rand = "0.10"
 regex = "1"

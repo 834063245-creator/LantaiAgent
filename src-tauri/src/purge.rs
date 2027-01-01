@@ -202,7 +202,8 @@ fn clear_readonly(root: &Path) {
     {
         // walkdir 3 的 Metadata::permissions 不是 std::fs::Permissions；这里要写回 OS，
         // 直接取 symlink_metadata，避免顺带改到符号链接目标。
-        let Ok(mut perms) = std::fs::symlink_metadata(entry.path()).map(|md| md.permissions()) else {
+        let Ok(mut perms) = std::fs::symlink_metadata(entry.path()).map(|md| md.permissions())
+        else {
             continue;
         };
         if perms.readonly() {
@@ -328,7 +329,7 @@ fn notify_failure(report: &Report) {
 /// 事后排障只有这份账）。
 fn write_log(report: &Report) {
     let path = std::env::temp_dir().join("lantai-uninstall-purge.log");
-    let ts = chrono::Local::now().to_rfc3339();
+    let ts = crate::utils::format_rfc3339(crate::utils::local_now());
     let mut lines = vec![
         serde_json::json!({"ts": ts, "event": "uninstall_purge", "result": "summary", "detail": report.summary()})
             .to_string(),

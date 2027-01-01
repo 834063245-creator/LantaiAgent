@@ -279,9 +279,11 @@ impl NetworkEntry {
                 let whole = secs.trunc() as i64;
                 let nanos = ((secs.fract().abs()) * 1_000_000_000.0) as u32;
                 let nanos = nanos.min(999_999_999);
-                chrono::DateTime::from_timestamp(whole, nanos)
+                time::OffsetDateTime::from_unix_timestamp(whole)
+                    .and_then(|dt| dt.replace_nanosecond(nanos))
+                    .ok()
             })
-            .map(|dt| dt.to_rfc3339())
+            .map(crate::utils::format_rfc3339)
             .unwrap_or_default();
         let mut request = json!({
             "method": self.method,
@@ -1019,7 +1021,7 @@ pub(super) fn cleanup_old_files_by_age(
 }
 
 pub(super) fn audit_file_path() -> std::path::PathBuf {
-    let day = chrono::Local::now().format("%Y%m%d").to_string();
+    let day = crate::utils::local_day_compact();
     std::env::temp_dir().join(format!("{AUDIT_FILE_PREFIX}-{day}.jsonl"))
 }
 
