@@ -322,10 +322,13 @@ fn dispatch(core: &mut UiaCore, req: UiaRequest) -> (super::worker::Reply, R) {
 fn rec_of(el: &IUIAutomationElement, ref_id: usize, depth: u32) -> ControlRec {
     unsafe {
         let ctype = el.CurrentControlType().map(|c| c.0 as u32).unwrap_or(0);
-        let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+        let name = el
+            .CurrentName()
+            .map(|b| b.display().to_string())
+            .unwrap_or_default();
         let aid = el
             .CurrentAutomationId()
-            .map(|b| b.to_string())
+            .map(|b| b.display().to_string())
             .unwrap_or_default();
         let enabled = el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
         let password = el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false);
@@ -348,7 +351,11 @@ fn el_pid(el: &IUIAutomationElement) -> i64 {
 }
 
 fn el_name(el: &IUIAutomationElement) -> String {
-    unsafe { el.CurrentName().map(|b| b.to_string()).unwrap_or_default() }
+    unsafe {
+        el.CurrentName()
+            .map(|b| b.display().to_string())
+            .unwrap_or_default()
+    }
 }
 
 fn el_hwnd(el: &IUIAutomationElement) -> i64 {
@@ -748,7 +755,9 @@ fn snap_target(core: &UiaCore, hwnd: HWND, el: &IUIAutomationElement) -> Snap {
             s.value = Some(if pw {
                 "***".into()
             } else {
-                vp.CurrentValue().map(|b| b.to_string()).unwrap_or_default()
+                vp.CurrentValue()
+                    .map(|b| b.display().to_string())
+                    .unwrap_or_default()
             });
         }
     }
