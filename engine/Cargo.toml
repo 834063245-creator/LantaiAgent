@@ -44,7 +44,6 @@ tree-sitter-haskell = "0.24"
 tree-sitter-r = "1.2"
 tree-sitter-nix = "0.3"
 tree-sitter-bash = "0.25"
-tree-sitter-json = "0.24"
 tree-sitter-html = "0.23"
 tree-sitter-css = "0.25"
 tree-sitter-yaml = "0.8"
@@ -66,3 +65,9 @@ protobuf = "=3.7.2"
 # LSP 子进程 die-with-parent（PR_SET_PDEATHSIG，unix）
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# 仅 grammar_loader 的测试把它当通用语法样本；运行时 JSON 不注册（见 src/engine/grammar.rs）。
+# 放在 dev-dependencies：Cargo 1.101 会把只在测试中使用的普通依赖报为 unused_dependencies，
+# 而 CI 的 CARGO_BUILD_WARNINGS=deny 会将这条告警升级为构建失败。
+tree-sitter-json = "0.24"
