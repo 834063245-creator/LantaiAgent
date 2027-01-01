@@ -390,7 +390,7 @@ fn parse_manifest_file(
 ) -> Result<ManifestOutcome, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
     let m: ManifestFile =
-        serde_yaml::from_str(&raw).map_err(|e| format!("yaml parse failed: {e}"))?;
+        serde_saphyr::from_str(&raw).map_err(|e| format!("yaml parse failed: {e}"))?;
 
     if m.manifest_version != MANIFEST_VERSION {
         return Err(format!(

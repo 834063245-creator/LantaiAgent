@@ -131,7 +131,7 @@ impl ConstraintConfig {
     pub fn from_yaml_file(project_root: &Path) -> Self {
         let yaml_path = project_root.join("hologram.constraints.yaml");
         match std::fs::read_to_string(&yaml_path) {
-            Ok(contents) => match serde_yaml::from_str::<ConstraintsFile>(&contents) {
+            Ok(contents) => match serde_saphyr::from_str::<ConstraintsFile>(&contents) {
                 Ok(f) => Self::from_parsed(&f),
                 Err(e) => {
                     tracing::warn!(
@@ -352,7 +352,7 @@ constraints:
       - "secret"
       - "token"
 "#;
-        let f: ConstraintsFile = serde_yaml::from_str(yaml).unwrap();
+        let f: ConstraintsFile = serde_saphyr::from_str(yaml).unwrap();
         let c = ConstraintConfig::from_parsed(&f);
         assert!(c.routing_l4);
         assert!(!c.routing_l3);
@@ -368,7 +368,7 @@ constraints:
     #[test]
     fn test_from_yaml_empty_defaults() {
         let yaml = "constraints: {}";
-        let f: ConstraintsFile = serde_yaml::from_str(yaml).unwrap();
+        let f: ConstraintsFile = serde_saphyr::from_str(yaml).unwrap();
         let c = ConstraintConfig::from_parsed(&f);
         // 应使用全部默认值
         assert!(c.routing_l4);

@@ -156,7 +156,13 @@
 ///   为什么仍要升版：指纹 guard 的判据是「契约面文件 → 指纹」，它不区分改动是
 ///   语义还是排版——这个设计是对的（任何内容变动都该经过一次显式确认），所以这里
 ///   按纪律走完整流程，而不是给 guard 开例外。
-pub const ENGINE_CONTRACT_VERSION: u32 = 12;
+/// v13（依赖迁移）：**模型可见面形状零变更**——工具名 / schema / 输出形态 /
+/// 壳方法清单 / 开关语义照旧，消费方无需跟改。本版只因契约面载体
+/// `plugins/mod.rs` 将 YAML 解析由 `serde_yaml` 迁到 `serde-saphyr` 而记账：
+/// manifest 与约束 YAML 仍按同一 serde 结构反序列化，`deny_unknown_fields`
+/// 与解析失败可见性不变（错误文案随新解析器变化）。指纹覆盖全部契约面文件，
+/// 依赖替换触及其中的插件装载载体，故按纪律升版。
+pub const ENGINE_CONTRACT_VERSION: u32 = 13;
 
 /// 契约面物理载体（相对仓库根）。指纹 guard（本文件的
 /// `contract_face_fingerprint_matches`）对拍 `CONTRACT_FACE_FINGERPRINT`：
@@ -181,7 +187,7 @@ pub const ENGINE_CONTRACT_FILES: &[&str] = &[
 /// 实现细节：换行归一（CRLF→LF）——工作树 EOL 因 `.gitattributes` 归一而可能
 /// 与索引不同，指纹必须跟着**仓库内容**走；contract.rs 自身在哈希前剔除本行
 /// （自指），其余内容照常参与。
-pub const CONTRACT_FACE_FINGERPRINT: &str = "ef102b9124b672ff";
+pub const CONTRACT_FACE_FINGERPRINT: &str = "d4219c64e719b8f2";
 
 /// 壳专属方法参数（最小形状；Phase 1 接线时并入 dispatch）。
 pub struct ShellParam {

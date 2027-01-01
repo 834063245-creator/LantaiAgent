@@ -54,7 +54,7 @@ tree-sitter-erlang = "0.23"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
-serde_yaml = "0.9"
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"] }
 notify = "9"
 mimalloc = "3"
 hologram-graph = { path = "../hologram-graph" }
