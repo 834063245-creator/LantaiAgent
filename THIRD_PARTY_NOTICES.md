@@ -216,12 +216,12 @@ SOFTWARE.
 
 ### 2.3 mimalloc
 
-- **Crate**: mimalloc v0.1
+- **Crate**: mimalloc v3 (v3.7)
 - **Source**: https://github.com/microsoft/mimalloc
 - **License**: MIT
 
 ```
-MIT License — Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen
+MIT License — Copyright (c) 2018-2026 Microsoft Corporation, Daan Leijen
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
