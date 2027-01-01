@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 
@@ -27,7 +28,9 @@ pub struct MiniLMEmbedder {
 }
 
 static EMBEDDER: OnceLock<Result<MiniLMEmbedder, String>> = OnceLock::new();
-static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+/// ONNX Runtime 环境。rc.14 起环境不再是进程级隐式单例，必须显式持有并传给 session builder；
+/// 这里用进程级 OnceLock 保活，供嵌入器与后续 session 共用。
+static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
 
 /// 获取全局嵌入器（惰性加载，进程级单例）。
 pub fn global() -> Result<&'static MiniLMEmbedder, String> {
@@ -78,6 +81,32 @@ fn model_dir_candidates() -> Vec<PathBuf> {
     cands
 }
 
+/// 动态加载随包 onnxruntime.dll 并建立进程级环境（惰性一次）。
+fn environment() -> Result<&'static Environment, String> {
+    ORT_ENV
+        .get_or_init(|| {
+            let mut last_err = String::from("无候选路径");
+            for dll in dll_candidates() {
+                if !dll.exists() {
+                    continue;
+                }
+                match ort::init_from(&dll) {
+                    Ok(builder) => match builder.build() {
+                        Ok(env) => {
+                            tracing::info!("[vector] ONNX Runtime 已加载: {}", dll.display());
+                            return Ok(env);
+                        }
+                        Err(e) => last_err = format!("{}: {e}", dll.display()),
+                    },
+                    Err(e) => last_err = format!("{}: {e}", dll.display()),
+                }
+            }
+            Err(format!("onnxruntime.dll 不可用。{last_err}"))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
 impl MiniLMEmbedder {
     fn load() -> Result<Self, String> {
         // 0. 限制 ONNX Runtime 的 CPU 占用：官方预编译的 onnxruntime.dll 用 OpenMP 构建，
@@ -88,28 +117,7 @@ impl MiniLMEmbedder {
             std::env::set_var("OMP_NUM_THREADS", "2");
         }
         // 1. 初始化 ONNX Runtime（动态加载 DLL，进程级一次）
-        ORT_INIT
-            .get_or_init(|| {
-                let mut last_err = String::from("无候选路径");
-                for dll in dll_candidates() {
-                    if !dll.exists() {
-                        continue;
-                    }
-                    match ort::init_from(&dll) {
-                        Ok(builder) => {
-                            if builder.commit() {
-                                tracing::info!("[vector] ONNX Runtime 已加载: {}", dll.display());
-                                return Ok(());
-                            }
-                            last_err = format!("{}: commit failed", dll.display());
-                        }
-                        Err(e) => last_err = format!("{}: {e}", dll.display()),
-                    }
-                }
-                Err(format!("onnxruntime.dll 不可用。{last_err}"))
-            })
-            .as_ref()
-            .map_err(|e| e.clone())?;
+        let env = environment()?;
 
         // 2. 定位模型文件
         let mut found = None;
@@ -126,7 +134,7 @@ impl MiniLMEmbedder {
         )?;
 
         let tokenizer = WordPieceTokenizer::from_file(&vocab_path)?;
-        let session = Session::builder()
+        let session = Session::builder(env)
             .map_err(|e| format!("session builder: {e}"))?
             // 兜底：非 OpenMP 构建的 ORT 用此限制线程数；OpenMP 构建走上面的 OMP_NUM_THREADS
             .with_intra_threads(2)
