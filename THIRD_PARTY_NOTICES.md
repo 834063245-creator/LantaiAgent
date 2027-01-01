@@ -300,7 +300,7 @@ engine). Fetched at build time and verified by SHA-256; **not** committed to git
 ### 4.1 OfficeCLI (`officecli.exe`)
 
 - **Source**: <https://github.com/iOfficeAI/OfficeCLI>
-- **Version**: 1.0.160 (pinned)
+- **Version**: 1.0.169 (pinned)
 - **License**: Apache-2.0
 - **Usage**: backend for the built-in `office(action, …)` domain tool — reads and
   writes `.docx` / `.xlsx` / `.pptx`. Fetched by `scripts/fetch-officecli.mjs`
@@ -308,9 +308,9 @@ engine). Fetched at build time and verified by SHA-256; **not** committed to git
   `tauri.conf.json` `bundle.resources`, and installed next to the application
   executable.
 - **Pinned artifact**: `officecli-win-x64.exe`,
-  SHA-256 `c590ca9d464f2b03362825b0f2615efcae33ce3fc0edaeeef29f7ddacb4c5424`
+  SHA-256 `a6c0bf845b0e3328b3d60290624d30084cd76f1edaad2a19db722acddf820936`
 - **Full license text**: [`docs/officecli-LICENSE-APACHE-2.0.txt`](docs/officecli-LICENSE-APACHE-2.0.txt)
-- **Copyright / NOTICE**: upstream `NOTICE` (v1.0.160), reproduced verbatim:
+- **Copyright / NOTICE**: upstream `NOTICE` (v1.0.169), reproduced verbatim:
 
   ```
   OfficeCLI

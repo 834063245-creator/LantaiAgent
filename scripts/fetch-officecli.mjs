@@ -45,8 +45,8 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // ── pin 表（升级此处 = 同改 install-officecli.ps1 的 $PINNED）────────────────────
 // 版本与哈希两处独立来源互证：本表取自 install-officecli.ps1 的 $PINNED，而那份
 // 是该脚本端到端实测过的值；同版本官方 SHA256SUMS 的 win-x64 行亦为此值。
-const PINNED_VERSION = '1.0.160';
-const PINNED_SHA256 = 'c590ca9d464f2b03362825b0f2615efcae33ce3fc0edaeeef29f7ddacb4c5424';
+const PINNED_VERSION = '1.0.169';
+const PINNED_SHA256 = 'a6c0bf845b0e3328b3d60290624d30084cd76f1edaad2a19db722acddf820936';
 const ASSET = 'officecli-win-x64.exe';
 const RELEASE_URL =
   `https://github.com/iOfficeAI/OfficeCLI/releases/download/v${PINNED_VERSION}/${ASSET}`;
@@ -130,7 +130,7 @@ if (checkOnly) {
 const UPSTREAM_API = 'https://api.github.com/repos/iOfficeAI/OfficeCLI/releases/latest';
 const UPSTREAM_LATEST = 'https://github.com/iOfficeAI/OfficeCLI/releases/latest';
 
-/** 从 `…/releases/tag/v1.0.160` 取 tag；不含 tag 段（如被改写成别的地址）→ null。 */
+/** 从 `…/releases/tag/v1.0.169` 取 tag；不含 tag 段（如被改写成别的地址）→ null。 */
 function tagFromLocation(location) {
   const m = /\/releases\/tag\/([^/?#]+)/.exec(location ?? '');
   if (!m?.[1]) return null;

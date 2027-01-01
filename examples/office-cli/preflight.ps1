@@ -18,7 +18,7 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$Version = '1.0.160',
+  [string]$Version = '1.0.169',
   [int]$WatchPort = 26315,
   [string]$ToolsDir = (Join-Path $env:USERPROFILE '.lantai\tools\officecli'),
   [string]$UserLantaiDir = (Join-Path $env:USERPROFILE '.lantai'),
@@ -29,7 +29,7 @@ $ErrorActionPreference = 'Continue'
 
 # 与 install-officecli.ps1 同一张固定版本表（升级 = 两处同改）
 $PINNED = @{
-  '1.0.160' = 'c590ca9d464f2b03362825b0f2615efcae33ce3fc0edaeeef29f7ddacb4c5424'
+  '1.0.169' = 'a6c0bf845b0e3328b3d60290624d30084cd76f1edaad2a19db722acddf820936'
 }
 $BIN = Join-Path $ToolsDir 'officecli.exe'
 $MCP_JSON = Join-Path $UserLantaiDir 'mcp.json'
