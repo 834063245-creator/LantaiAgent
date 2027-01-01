@@ -200,8 +200,11 @@ fn clear_readonly(root: &Path) {
         .into_iter()
         .filter_map(Result::ok)
     {
-        let Ok(md) = entry.metadata() else { continue };
-        let mut perms = md.permissions();
+        // walkdir 3 的 Metadata::permissions 不是 std::fs::Permissions；这里要写回 OS，
+        // 直接取 symlink_metadata，避免顺带改到符号链接目标。
+        let Ok(mut perms) = std::fs::symlink_metadata(entry.path()).map(|md| md.permissions()) else {
+            continue;
+        };
         if perms.readonly() {
             perms.set_readonly(false);
             let _ = std::fs::set_permissions(entry.path(), perms);
