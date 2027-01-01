@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Wenbing Jing. MIT License.
 // SPDX-License-Identifier: MIT
 
-// mermaid-block — B6 用例（渲染面补全 P2，2026-09-23）。**优先真解析**：mermaid@12 在 jsdom 下
+// mermaid-block — B6 用例（渲染面补全 P2，2026-09-23）。**优先真解析**：mermaid@13 在 jsdom 下
 // 能真跑，唯一缺口 = `SVGElement.getBBox`（mermaid 量文字用，jsdom 不实现），本文件补一个量尺桩
 // ——生产 WebView2 原生有，不是产品缺陷；token 注入**真 tokens.css**（jsdom 的 getComputedStyle
 // 解 stylesheet 里的自定义属性），故「主题跟随纸面墨阶」是对真源取值对账，不是自证。
@@ -144,11 +144,13 @@ describe('mermaid-block · 真解析（B6）', () => {
     await waitState(el, 'fail');
     const line = errorLineOf(el);
     expect(line.startsWith('图渲染失败：')).toBe(true);
-    expect(line).toContain('Parse error on line 3'); // mermaid 真报错（非兜底话术）
+    // v13 结构化错误：首行 = 位置 + 主诊断（不再有 v12 的「Parse error on line N」代码框）
+    expect(line).toContain('Error at line 2, column 12');
+    expect(line).toContain('Expected a node id');
     expect(line).not.toContain('\n'); // 多行报错收成一行
     expect(el.querySelector('.pp-mermaid-fallback')?.textContent).toContain('A[起点] -->'); // 原代码块在场
     expect(el.querySelector('.pp-mermaid-figure')).toBeNull();
-    expect(document.querySelector('body > div[id^="dpp-mermaid"]')).toBeNull(); // suppressErrorRendering 生效
+    expect(document.querySelector('body > div[id^="dpp-mermaid"]')).toBeNull(); // v13 render 不往 DOM 塞错误图
   }, 30_000);
 
   it('④ 第二图族（序列图）同样真出图——不是只认 flowchart', async () => {

@@ -28,7 +28,7 @@
 // 未做（如实登记）：mermaid 的交互面不接（`bindFunctions` 回调 / 节点点击）——纸上图是**读**面；
 // 超大图靠本件源码上限 + 容器内滚动兜底，不做降级缩略图。
 
-import type { MermaidConfig } from 'mermaid';
+import type { InitializeConfig } from 'mermaid';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import './mermaid-block.css';
@@ -44,7 +44,7 @@ export interface MermaidBlockProps {
 const RENDER_DEBOUNCE_MS = 160;
 /** 成图缓存条数上限（FIFO）。 */
 const SVG_CACHE_MAX = 24;
-/** 源码字符上限（与 mermaid 的 maxTextSize 同一把尺）：超长围栏不往主线程上送。 */
+/** 源码字符上限（与 mermaid v13 的 limits.maxSourceLength 同一把尺）：超长围栏不往主线程上送。 */
 const MAX_CODE_CHARS = 32_000;
 /** 错误原因单行截断（mermaid 的 Parse error 会甩一大串期望 token）。 */
 const REASON_MAX = 180;
@@ -202,13 +202,12 @@ function inkTheme(host: Element): InkTheme {
   return { variables, fontFamily };
 }
 
-function mermaidConfig(theme: InkTheme): MermaidConfig {
-  const config: MermaidConfig = {
+function mermaidConfig(theme: InkTheme): InitializeConfig {
+  const config: InitializeConfig = {
     startOnLoad: false,
-    securityLevel: 'strict', // 标签走 mermaid 内建 DOMPurify（strict 禁 HTML 标签/脚本）
+    securityLevel: 'strict', // v13 标签默认走 SVG <text>；strict 禁 JS 回调与危险链接
     theme: 'base', // base = themeVariables 全权接管（其余主题自带配色，不可用）
-    maxTextSize: MAX_CODE_CHARS, // 与源码上限同一把尺（mermaid 自身的超长闸）
-    suppressErrorRendering: true, // 不把 'Syntax error' 图塞进 DOM——错误面本件自管
+    limits: { maxSourceLength: MAX_CODE_CHARS }, // 与源码上限同一把尺（mermaid 自身的超长闸）
     themeVariables: theme.variables,
   };
   if (theme.fontFamily !== '') config.fontFamily = theme.fontFamily;
@@ -242,9 +241,9 @@ async function renderDiagram(code: string, host: Element): Promise<string> {
   return svg;
 }
 
-/** 抛错 → 一行可读原因（mermaid 的 Parse error 带「...上文 / ---^」指针噪声，收干净再截断）。 */
+/** 抛错 → 一行可读原因（v13 的 message 带多行代码框；取首行的位置 + 主诊断，再收干净）。 */
 function readableError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = err instanceof Error ? (err.message.split(/\r?\n/, 1)[0] ?? '') : String(err);
   const text = raw
     .replace(/\.{3}[\s\S]*?-+\^/g, ' ')
     .replace(/\s+/g, ' ')
@@ -297,7 +296,7 @@ export default function MermaidBlock({ code, fallback }: MermaidBlockProps) {
     return (
       <div className="pp-mermaid" data-mermaid-state="ok" ref={hostRef}>
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: mermaid 本地渲染产物（非模型 HTML；
-            securityLevel:'strict' 下标签另经 mermaid 内建 DOMPurify） */}
+            v13 标签默认走 SVG <text>，未注册 HTML-labels 插件，strict 另禁 JS 回调与危险链接） */}
         <div className="pp-mermaid-figure" dangerouslySetInnerHTML={{ __html: state.svg }} />
       </div>
     );
