@@ -1,15 +1,17 @@
 // Copyright (c) 2026 Wenbing Jing. MIT License.
 // SPDX-License-Identifier: MIT
 
-// snapshot — MemoryIndex 的 bincode 快照持久化（M7c）。
+// snapshot — MemoryIndex 的 Postcard 快照持久化（M7c）。
 // 超大图（默认 ≥ 5M 边）下 SQLite 全量重写（bulk_replace_all）无前途
-// （22M 边 885s）；快照把 MemoryIndex 全量结构一次 bincode 序列化落盘，
+// （22M 边 885s）；快照把 MemoryIndex 全量结构一次 Postcard 序列化落盘，
 // 启动时一次读回，绕开 SQLite 逐行读写。
 // 折中：快照模式下 fts_nodes 不预建，首个 FTS 查询时惰性重建
 // （见 memory.rs ensure_fts_fresh）；timeline_events 独立表不受影响。
 //
-// 文件格式：小头部 + bincode payload ——
-//   [u64 LE token 字节长度][token 字节][bincode payload]
+// 文件格式：小头部 + Postcard payload ——
+//   [magic 8 字节][u64 LE token 字节长度][token 字节][Postcard payload]
+// magic 同时承担格式版本闸：bincode 时代旧快照（无 magic）在 peek 即判损坏，
+// 由 GraphStore::open 删除并回退 SQLite/重新分析；快照是派生缓存，不做旧格式读取。
 // token 是代际标识（"{nodes}:{edges}:{millis}"），与 hologram.db meta 表的
 // snapshot_token 比对决定快照是否有效；peek 头部无需读整个 payload。
 
@@ -27,6 +29,11 @@ pub const SNAPSHOT_TMP_FILE: &str = "graph.snapshot.tmp";
 
 /// 快照头部 token 的最大字节长度。超出即判损坏（合法 token 约 30 字节）。
 const MAX_TOKEN_LEN: u64 = 256;
+
+/// 快照格式标识（v5：magic 头 + Postcard payload）。
+pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"LTSNAP05";
+/// 快照 payload 结构版本（与 magic 尾号一致）。
+pub(crate) const SNAPSHOT_VERSION: u32 = 5;
 
 /// 默认进入快照模式的边数阈值。
 const DEFAULT_SNAPSHOT_MIN_EDGES: usize = 5_000_000;
@@ -55,17 +62,18 @@ pub fn snapshot_min_edges() -> usize {
 
 // ── 快照头部（代际 token）──
 
-/// 编码快照头部：[u64 LE token 长度][token 字节]。
+/// 编码快照头部：[magic][u64 LE token 长度][token 字节]。
 pub(crate) fn encode_snapshot_header(token: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + token.len());
+    let mut out = Vec::with_capacity(16 + token.len());
+    out.extend_from_slice(SNAPSHOT_MAGIC);
     out.extend_from_slice(&(token.len() as u64).to_le_bytes());
     out.extend_from_slice(token.as_bytes());
     out
 }
 
 /// 校验 token 形状："{nodes}:{edges}:{millis}" 三段纯数字。
-/// 无头部旧格式（R9 初版，裸 bincode 开头是 arena 长度）或错位数据
-/// 偶尔能通过长度/UTF-8 检查，形状校验把它们挡在「损坏」一侧。
+/// 旧格式（无 magic 或错位数据）由 magic 识别；形状校验再挡住
+/// 偶可读出长度/UTF-8 的损坏数据。
 fn validate_token_shape(token: &str) -> Result<(), String> {
     let mut parts = token.split(':');
     let ok = parts.clone().count() == 3
@@ -77,28 +85,31 @@ fn validate_token_shape(token: &str) -> Result<(), String> {
     }
 }
 
-/// 解析快照头部，返回 (token, bincode payload 起始偏移)。
-/// 截断 / 长度非法 / 非 UTF-8 / 形状不符均 Err（调用方按损坏处理）。
+/// 解析快照头部，返回 (token, Postcard payload 起始偏移)。
+/// magic 不符 / 截断 / 长度非法 / 非 UTF-8 / 形状不符均 Err（调用方按损坏处理）。
 pub(crate) fn parse_snapshot_header(bytes: &[u8]) -> Result<(String, usize), String> {
-    if bytes.len() < 8 {
+    if bytes.len() < 16 {
         return Err(format!("snapshot header 截断（{} 字节）", bytes.len()));
     }
+    if &bytes[..8] != SNAPSHOT_MAGIC {
+        return Err("snapshot 格式标识不匹配（旧格式或损坏）".to_string());
+    }
     let len = u64::from_le_bytes(
-        bytes[..8]
+        bytes[8..16]
             .try_into()
-            .expect("长度 ≥ 8 已前置校验，切片必为 8 字节"),
+            .expect("长度 ≥ 16 已前置校验，切片必为 8 字节"),
     );
     if len == 0 || len > MAX_TOKEN_LEN {
         return Err(format!("snapshot token 长度 {} 非法", len));
     }
     let len = len as usize;
-    if bytes.len() < 8 + len {
+    if bytes.len() < 16 + len {
         return Err("snapshot header token 截断".to_string());
     }
-    let token = std::str::from_utf8(&bytes[8..8 + len])
+    let token = std::str::from_utf8(&bytes[16..16 + len])
         .map_err(|e| format!("snapshot token 非 UTF-8: {}", e))?;
     validate_token_shape(token)?;
-    Ok((token.to_string(), 8 + len))
+    Ok((token.to_string(), 16 + len))
 }
 
 /// 只读快照头部取代际 token —— 不触 payload（超大快照几个 GB）。
@@ -106,10 +117,17 @@ pub fn peek_snapshot_token(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)
         .map_err(|e| format!("snapshot open {}: {}", path.display(), e))?;
-    let mut len_buf = [0u8; 8];
-    f.read_exact(&mut len_buf)
+    let mut prefix = [0u8; 16];
+    f.read_exact(&mut prefix)
         .map_err(|e| format!("snapshot header 读取失败: {}", e))?;
-    let len = u64::from_le_bytes(len_buf);
+    if &prefix[..8] != SNAPSHOT_MAGIC {
+        return Err("snapshot 格式标识不匹配（旧格式或损坏）".to_string());
+    }
+    let len = u64::from_le_bytes(
+        prefix[8..16]
+            .try_into()
+            .expect("prefix 固定 16 字节，后 8 字节必为长度"),
+    );
     if len == 0 || len > MAX_TOKEN_LEN {
         return Err(format!("snapshot token 长度 {} 非法", len));
     }
@@ -122,7 +140,7 @@ pub fn peek_snapshot_token(path: &Path) -> Result<String, String> {
 }
 
 /// Node 的快照镜像 —— 字段一一对应，唯 properties 以 JSON 文本承载：
-/// serde_json::Value 的反序列化走 deserialize_any，bincode 1.3 不支持。
+/// serde_json::Value 的反序列化走 deserialize_any，Postcard 不支持自描述格式。
 #[derive(Serialize, Deserialize)]
 pub struct SnapshotNode {
     pub id: String,
@@ -175,17 +193,18 @@ impl SnapshotNode {
     }
 }
 
-/// MemoryIndex 的纯数据快照 —— bincode 1.3 序列化落盘。
+/// MemoryIndex 的纯数据快照 —— Postcard 序列化落盘。
 /// 字段与 MemoryIndex 一一对应。
 ///
 /// **v2 格式(2026-08-06)**:arena 句柄空间与全局驻留器统一后,
 /// 字符串表从稠密 `Vec<String>`(句柄 = 表下标)改为 `Vec<(u32, String)>`
 /// 句柄对 —— 读回时按写入句柄精确重建,保证快照内所有 u32 句柄引用
-/// (nodes key / CSR / pending)自洽。旧 v1 快照反序列化失败 → 按损坏处理回退 SQLite。
+/// (nodes key / CSR / pending)自洽。**v5**:Postcard payload + magic 头；旧 bincode
+/// 快照由 magic 判废，按损坏处理回退 SQLite/重新分析。
 /// fts_dirty 不进快照 —— 反序列化后恒置 true(FTS 惰性重建)。
 #[derive(Serialize, Deserialize)]
 pub struct MemoryIndexSnapshot {
-    /// 快照格式版本(当前 3)。
+    /// 快照格式版本(当前 5)。
     pub version: u32,
     /// 引用句柄 → 字符串(按句柄排序去重;含索引 0 空哨兵)
     pub arena_strings: Vec<(u32, String)>,
@@ -383,7 +402,7 @@ mod tests {
         let tmp = unique_tmp("corrupted");
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(hologram_graph::data_dir(&tmp)).unwrap();
-        // 垃圾字节 —— bincode 反序列化必须失败
+        // 垃圾字节 —— 快照反序列化必须失败
         std::fs::write(
             snapshot_path(&tmp),
             b"\xde\xad\xbe\xef garbage not bincode \x00\x01",
@@ -395,7 +414,7 @@ mod tests {
     }
 
     /// peek 只读头部取代际 token：合法快照 → token 一致；
-    /// 垃圾字节 / 无头部旧格式（裸 bincode payload）→ Err（按损坏处理）。
+    /// 垃圾字节 / 无 magic 旧格式 → Err（按损坏处理）。
     #[test]
     fn test_peek_snapshot_token() {
         let tmp = unique_tmp("peek");
@@ -414,20 +433,23 @@ mod tests {
         std::fs::write(snapshot_path(&tmp), b"corrupted garbage bytes").unwrap();
         assert!(peek_snapshot_token(&snapshot_path(&tmp)).is_err());
 
-        // 无头部旧格式（R9 初版：裸 bincode，开头是 arena 长度 u64）→ Err。
-        // 旧文件前 8 字节被当成 token 长度时偶可读出 NUL 串，
-        // 形状校验必须把它挡在「损坏」一侧。
-        let legacy = bincode::serde::encode_to_vec(
-            &crate::memory::to_snapshot(&idx),
-            bincode::config::standard(),
-        )
-        .unwrap();
+        // bincode 时代旧格式（无 magic，直接是 u64 token 长度）→ Err。
+        let legacy = encode_legacy_header_for_test("3:2:1785972628368");
         std::fs::write(snapshot_path(&tmp), &legacy).unwrap();
         assert!(
             peek_snapshot_token(&snapshot_path(&tmp)).is_err(),
-            "无头部旧格式应判损坏"
+            "无 magic 的 bincode 旧格式应判损坏"
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+}
+
+/// 测试用：构造 bincode 时代的无 magic 头部（不依赖已移除的 bincode crate）。
+fn encode_legacy_header_for_test(token: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + token.len() + 16);
+    out.extend_from_slice(&(token.len() as u64).to_le_bytes());
+    out.extend_from_slice(token.as_bytes());
+    out.extend_from_slice(b"bincode-era-payload");
+    out
 }

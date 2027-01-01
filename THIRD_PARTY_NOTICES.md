@@ -307,6 +307,7 @@ and used under their respective licenses (MIT, Apache-2.0, or dual MIT/Apache-2.
 | tracing-subscriber | 0.3 | MIT |
 | tracing-appender | 0.2 | MIT |
 | streaming-iterator | 0.1 | MIT |
+| postcard | 1.2 | MIT / Apache-2.0 |
 
 ---
 

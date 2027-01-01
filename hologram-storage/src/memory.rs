@@ -873,8 +873,8 @@ impl MemoryIndex {
 
     // ── 快照持久化（超大图快速路径，M7c）──
 
-    /// 将索引全量快照到 `<project_root>/.hologram/graph.snapshot`（bincode 1.3）。
-    /// 文件 = 头部（代际 token，见 snapshot.rs）+ bincode payload；token 由
+    /// 将索引全量快照到 `<project_root>/.hologram/graph.snapshot`（Postcard v5）。
+    /// 文件 = magic + 代际 token 头部（见 snapshot.rs）+ Postcard payload；token 由
     /// GraphStore 生成并与 db meta 的 snapshot_token 比对判定快照有效性。
     /// 原子落盘：先写 .tmp 再 rename（同 vector/mod.rs 先例，现代 Rust 的
     /// fs::rename 在 Windows 上替换已存在目标）；序列化或写入失败时清理 .tmp。
@@ -882,8 +882,8 @@ impl MemoryIndex {
     pub fn save_snapshot(&self, project_root: &Path, token: &str) -> Result<(), String> {
         let t = std::time::Instant::now();
         let snap = to_snapshot(self);
-        let payload = bincode::serde::encode_to_vec(&snap, bincode::config::standard())
-            .map_err(|e| format!("snapshot serialize: {}", e))?;
+        let payload =
+            postcard::to_allocvec(&snap).map_err(|e| format!("snapshot serialize: {}", e))?;
         let mut bytes = crate::snapshot::encode_snapshot_header(token);
         bytes.extend_from_slice(&payload);
         let dir = hologram_graph::data_dir(project_root);
@@ -905,7 +905,7 @@ impl MemoryIndex {
         Ok(())
     }
 
-    /// 从 `<project_root>/.hologram/graph.snapshot` 读回索引（bincode 反序列化）。
+    /// 从 `<project_root>/.hologram/graph.snapshot` 读回索引（Postcard 反序列化）。
     /// 跳过头部代际 token（有效性由 GraphStore::open 用 peek_snapshot_token
     /// 与 db meta 比对判定）；文件缺失、头部非法或反序列化失败均返回 Err ——
     /// 调用方负责删除快照并回退 SQLite 路径。
@@ -915,13 +915,21 @@ impl MemoryIndex {
         let bytes =
             std::fs::read(&path).map_err(|e| format!("snapshot read {}: {}", path.display(), e))?;
         let (_token, offset) = crate::snapshot::parse_snapshot_header(&bytes)?;
-        // bincode 3 起 serde 集成走显式 API（encode_to_vec / decode_from_slice）：
-        // 1.3 的 `serialize` / `deserialize` 扁平函数已删，且默认编码从定长
-        // little-endian 换成 varint（standard）——**旧快照文件读不进来**，
-        // 下面 Err 会让调用方删快照、回退 SQLite 重建（既有降级路径不变）。
-        let (snap, _consumed): (MemoryIndexSnapshot, usize) =
-            bincode::serde::decode_from_slice(&bytes[offset..], bincode::config::standard())
+        // Postcard 不是自描述格式；旧 bincode 文件先由头部 magic 拦住。
+        // 这里再校 payload 版本与尾部字节，任何不符都让调用方删快照、回退 SQLite/重建。
+        let (snap, rest): (MemoryIndexSnapshot, &[u8]) =
+            postcard::take_from_bytes(&bytes[offset..])
                 .map_err(|e| format!("snapshot deserialize: {}", e))?;
+        if !rest.is_empty() {
+            return Err(format!("snapshot payload 尾部有 {} 字节未消费", rest.len()));
+        }
+        if snap.version != crate::snapshot::SNAPSHOT_VERSION {
+            return Err(format!(
+                "snapshot version {} 不匹配（需要 {}）",
+                snap.version,
+                crate::snapshot::SNAPSHOT_VERSION
+            ));
+        }
         let idx = from_snapshot(snap);
         eprintln!(
             "[snapshot] load_snapshot: {:.1}s ({} nodes, {} edges)",
@@ -1879,11 +1887,11 @@ impl Default for MemoryIndex {
 
 // ── 快照转换（字段私有，必须在模块内）──
 
-/// 提取 MemoryIndex 的纯数据快照（bincode 序列化落盘用）。
+/// 提取 MemoryIndex 的纯数据快照（Postcard 序列化落盘用）。
 /// 字段一一对应；字符串表导出为引用句柄对（全局驻留空间精确重建）。
 pub(crate) fn to_snapshot(idx: &MemoryIndex) -> MemoryIndexSnapshot {
     MemoryIndexSnapshot {
-        version: 4,
+        version: crate::snapshot::SNAPSHOT_VERSION,
         arena_strings: collect_arena_entries(idx),
         // 节点镜像并行化：SnapshotNode::from_node 的 properties JSON 序列化
         // 是纯 CPU 工作，2.49M 节点串行序列化是快照耗时大头。

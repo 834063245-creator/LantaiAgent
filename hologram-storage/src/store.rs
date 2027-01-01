@@ -201,7 +201,7 @@ impl GraphStore {
 
     /// 将当前 MemoryIndex 持久化。保存漏斗：
     /// edge_count ≥ snapshot_min_edges()（默认 5M，env
-    /// HOLOGRAM_SNAPSHOT_MIN_EDGES 覆盖）→ bincode 快照（原子 rename）；
+    /// HOLOGRAM_SNAPSHOT_MIN_EDGES 覆盖）→ Postcard 快照（原子 rename）；
     /// 否则走现有 SQLite 全量重写。
     /// 快照路径同时写代际 token：文件头部 + db meta 的 snapshot_token，
     /// open 时两者一致才认快照（FTS 惰性重建/timeline 写 db 不影响）。
@@ -259,7 +259,7 @@ impl GraphStore {
     /// 终止分析，旧的（仍有效的）内存索引保留，绝不让「内存是新图、磁盘是旧图」
     /// 的分裂状态存在。
     ///
-    /// 保存漏斗与 save() 一致：edge_count ≥ snapshot_min_edges() → bincode 快照；
+    /// 保存漏斗与 save() 一致：edge_count ≥ snapshot_min_edges() → Postcard 快照；
     /// 否则走 SQLite 全量重写。快照路径的代际 token 写入失败视为落盘失败并向上
     /// 传播（上一版吞错会让下次启动因 token 不匹配回退读旧 SQLite）。
     pub fn save_index(&self, idx: &MemoryIndex) -> Result<(), String> {
@@ -589,10 +589,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// 无头部旧格式（R9 初版：裸 bincode payload）→ open 判损坏：
-    /// 删快照、走 SQLite 成功。
+    /// bincode 时代旧快照（无 magic 头）→ open 判损坏：删快照、走 SQLite 成功；
+    /// 快照是派生缓存，不迁移旧格式。
     #[test]
-    fn test_store_open_deletes_legacy_headerless_snapshot() {
+    fn test_store_open_deletes_bincode_era_snapshot() {
         let _guard = SNAPSHOT_ENV_LOCK.lock().unwrap();
         std::env::remove_var("HOLOGRAM_SNAPSHOT_MIN_EDGES");
         let tmp = tmp_project("legacy");
@@ -603,19 +603,17 @@ mod tests {
             let store = GraphStore::open(&tmp).unwrap();
             store.swap_index(small_index());
             store.save().unwrap(); // 小图 < 默认阈值 → SQLite 路径，db 有数据
-                                   // 手写 R9 初版格式：裸 bincode payload（无 token 头部）
-            let legacy = store.read(|idx| {
-                bincode::serde::encode_to_vec(
-                    &crate::memory::to_snapshot(idx),
-                    bincode::config::standard(),
-                )
-                .unwrap()
-            });
+
+            // 旧格式：只有 [u64 LE token 长度][token][bincode payload]，没有 magic
+            let token = "2:1:1785972628368";
+            let mut legacy = (token.len() as u64).to_le_bytes().to_vec();
+            legacy.extend_from_slice(token.as_bytes());
+            legacy.extend_from_slice(b"bincode-era payload");
             std::fs::write(snapshot_path(&tmp), &legacy).unwrap();
         }
 
         let store2 = GraphStore::open(&tmp).unwrap();
-        assert!(!snapshot_path(&tmp).exists(), "无头部旧格式应被删除");
+        assert!(!snapshot_path(&tmp).exists(), "bincode 旧快照应被删除");
         store2.read(|idx| {
             assert_eq!(idx.node_count(), 2, "应回退到 SQLite 数据");
             assert_eq!(idx.edge_count(), 1);
